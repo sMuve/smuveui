@@ -7,15 +7,17 @@ local M = S:NewModule("Chat")
 -- 2. URLs in chat become links; clicking one opens a box to copy it from.
 -- Both are skipped while Chattynator is loaded, since it replaces the chat frames and already does both.
 --
--- A window's settings (name, color, size, messages, channels, position, docked/shown) are written
--- through the client's stored chat window settings (SetChatWindow*) - never through the chat frame
--- functions for that part, since frame code run by an addon is tainted, and tainted chat code
--- breaks on protected chat messages in instances. Confirmed via muleyoUI's source (Modules\Forever
--- \Chat\Profile.lua, same client) that these take effect live - no reload needed, despite this
--- addon assuming one was required for a long time (and nagging for it every login, see git log).
--- Creating or closing a window itself has no stored-settings equivalent though, so that part does
--- go through frame functions (FCF_OpenNewWindow, FCF_Close, FCF_DockUpdate, ...) - also confirmed
--- safe this way via the same mUI source.
+-- Most of a window's settings (name, color, size, channels, position, docked/shown) are written
+-- through the client's stored chat window settings (SetChatWindow*), confirmed via muleyoUI's
+-- source (Modules\Forever\Chat\Profile.lua, same client) that these take effect live - no reload
+-- needed, despite this addon assuming one was required for a long time (and nagging for it every
+-- login, see git log). Message groups are the one exception: AddChatWindowMessages/
+-- RemoveChatWindowMessages only ever persist the setting, they don't make the live frame start or
+-- stop actually receiving those messages this session (see ApplyWindowSettings below for the
+-- confirmed reason) - mUI goes through the chat frame's own AddMessageGroup/RemoveMessageGroup for
+-- that, matched here the same way. Creating or closing a window itself has no stored-settings
+-- equivalent either, so that part also goes through frame functions (FCF_OpenNewWindow, FCF_Close,
+-- FCF_DockUpdate, ...) - confirmed safe this way via the same mUI source.
 
 local function MaxWindows()
     return (Constants and Constants.ChatFrameConstants and Constants.ChatFrameConstants.MaxChatWindows)
@@ -187,15 +189,35 @@ local function ApplyWindowSettings(id, window)
     end
 
     if id ~= COMBAT_LOG_WINDOW then
+        -- AddChatWindowMessages/RemoveChatWindowMessages only ever persisted the account-wide
+        -- "remembered" setting for this window id - confirmed via Blizzard's own source
+        -- (Blizzard_ChatFrameBase/Shared/ChatFrame.lua, ChatFrameMixin:AddMessageGroup): it calls
+        -- AddChatWindowMessages itself purely to persist, but the part that actually makes the
+        -- live frame receive those messages this session is the self:RegisterEvent() call right
+        -- before it, for every chat event in that group (RemoveMessageGroup/RemoveAllMessageGroups
+        -- mirror this with self:UnregisterEvent()). Calling the global functions directly, as this
+        -- used to, skipped that step entirely - a window only ever looked correctly configured
+        -- after the next /reload rebuilt every chat frame from the persisted settings, which is
+        -- exactly why a shared tab kept coming back with no messages showing even after the
+        -- real-id fix above. mUI's own ApplyWindow (Modules/Forever/Chat/Profile.lua, same client)
+        -- goes through the frame's own AddMessageGroup/RemoveMessageGroup for this same reason -
+        -- matched here instead of the raw globals. Channels are unaffected: Blizzard's own
+        -- ChatFrameMixin:AddChannel does the live join entirely through AddChatWindowChannel
+        -- itself, with no equivalent RegisterEvent step to miss.
+        local frame = FCF_GetChatFrameByID and FCF_GetChatFrameByID(id)
         local wanted, current = ToSet(window.messages), ToSet({ GetChatWindowMessages(id) })
-        for group in pairs(current) do
-            if not wanted[group] then
-                Call("RemoveChatWindowMessages", id, group)
+        if frame then
+            for group in pairs(current) do
+                if not wanted[group] and frame.RemoveMessageGroup then
+                    frame:RemoveMessageGroup(group)
+                    changed = true
+                end
             end
-        end
-        for group in pairs(wanted) do
-            if not current[group] then
-                Call("AddChatWindowMessages", id, group)
+            for group in pairs(wanted) do
+                if not current[group] and frame.AddMessageGroup then
+                    frame:AddMessageGroup(group)
+                    changed = true
+                end
             end
         end
 
