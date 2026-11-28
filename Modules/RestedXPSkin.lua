@@ -25,7 +25,11 @@ local function BuildTheme()
     return {
         name = "SmuveUI",
         displayName = "SmuveUI",
-        author = "SmuveUI",
+        -- Shows in RestedXP's own theme dropdown as "<displayName> by <author>" (its own
+        -- Themes.lua, GetThemeOptions) - "name" stays "SmuveUI" regardless (that's the lookup key
+        -- stored in profile.activeTheme, checked below - renaming it would stop this module
+        -- recognizing a character's already-saved choice).
+        author = "Smuve",
         -- Same guard RestedXP's own alternate themes use: hidden while Gold Assistant mode (its
         -- own dedicated gold theme) is active, never user-relevant at the same time as this one.
         applicable = function() return not (RXPCData and RXPCData.GA) end,
@@ -65,6 +69,15 @@ function M:Init()
     local profile = RXP.settings and RXP.settings.profile
     if profile and profile.activeTheme == "SmuveUI" then
         pcall(RXP.LoadActiveTheme, RXP)
+        -- LoadActiveTheme sets addon.font from the theme, but the guide window's header
+        -- ("GuideName.text") and footer ("Footer.text") are never refreshed by anything else here
+        -- (RenderFrame/v2.UpdateGuideWindow/UpdateTheme below don't touch them) - RestedXP's own
+        -- startup already baked in whatever font its default theme had, via a single
+        -- addon.UpdateGuideFontSize() call that ran before "SmuveUI" existed in its registry (same
+        -- load-order issue as the comment above). Confirmed live: those two stayed on the default
+        -- font even after everything else correctly reskinned. Its own font-size setting change
+        -- (RXPGuides.lua) re-triggers the exact same function, which is why that path works.
+        pcall(RXP.UpdateGuideFontSize)
         pcall(RXP.RenderFrame, RXP, "themeReload")
         if RXP.v2 then
             pcall(RXP.v2.ConvertThemes, RXP.v2)
