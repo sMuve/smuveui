@@ -7,6 +7,11 @@ local M = S:NewModule("ReleaseNotes")
 -- specs/012-release-notes-popup/research.md §1. Newest first, matching CHANGELOG.md's own layout -
 -- never reorder independently of a new release (research.md §3 relies on this order).
 local ENTRIES = {
+    { version = "0.12.3", notes = {
+        "Fixed a shared chat tab sometimes staying empty of messages until you reloaded, even though it looked correctly set up.",
+        "RestedXP's SmuveUI theme does now change the header and footer text so that it use your chosen font too.",
+        "RestedXP's flight-timer bar now uses your chosen font and bar texture.",
+    } },
     { version = "0.12.2", notes = {
         "Fixed \"Name only\" mode not applying to neutral units that can't be attacked.",
     } },
