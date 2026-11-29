@@ -2,6 +2,9 @@
 
 All notable changes to this addon are documented here.
 
+## 0.13.0 - 2026-11-29
+- New (Experimental): an aggro tint for hostile nameplates - turn it on in Options > Nameplates > "Aggro tint (Experimental)".
+
 ## 0.12.3 - 2026-11-29
 - Fixed a shared chat tab sometimes staying empty of messages until you reloaded, even though it looked correctly set up.
 - RestedXP's SmuveUI theme does now change the header and footer text so that it use your chosen font too.
