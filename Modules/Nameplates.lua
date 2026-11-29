@@ -961,7 +961,7 @@ end
 -- updates its existing entry's "last" time in place instead of silently vanishing into dedup, so
 -- the dump can show whether a state was momentary or persisted - confirmed live as the open
 -- question the first version of this log (plain strings, no duration) couldn't answer.
-local function LogAggroTint(unit, decision, role, isTanking, status, scaledPercent, rawPercent, threatValue)
+local function LogAggroTint(unit, decision, role, status, shared)
     local now = GetTime()
     local entry = aggroTintEntryByUnit[unit]
     if entry and entry.decision == decision then
@@ -970,8 +970,7 @@ local function LogAggroTint(unit, decision, role, isTanking, status, scaledPerce
     end
     entry = {
         unit = unit, decision = decision, role = tostring(role),
-        isTanking = LogSafe(isTanking), status = LogSafe(status),
-        scaledPercent = LogSafe(scaledPercent), rawPercent = LogSafe(rawPercent), threatValue = LogSafe(threatValue),
+        status = LogSafe(status), shared = LogSafe(shared),
         name = LogSafe(UnitName(unit)), first = now, last = now,
     }
     aggroTintEntryByUnit[unit] = entry
@@ -980,6 +979,28 @@ local function LogAggroTint(unit, decision, role, isTanking, status, scaledPerce
     while #log > AGGRO_TINT_LOG_CAP do
         table.remove(log, 1)
     end
+end
+
+-- A damage dealer's or healer's "you're fine" signal only means something while someone else
+-- could be holding the mob instead - a group, or a pet out. Solo with neither, being on a mob's
+-- own threat table at all already means the player is the only possible target; there's no
+-- "safe while someone else holds it" state left to report. Ported from EllesmereUI's
+-- EUI_Nameplates_Colors.lua (ThreatShared()) after confirming via CLAUDE.md's Reference Addons
+-- policy that it already solves this exact case - see specs\015-nameplate-aggro-tint\research.md
+-- Addendum 9 for the two prior (reverted) attempts this replaces.
+local function ThreatShared()
+    local inGroup = IsInGroup()
+    if S.IsSecret(inGroup) then
+        return false
+    end
+    if inGroup then
+        return true
+    end
+    local petExists = UnitExists("pet")
+    if S.IsSecret(petExists) then
+        return false
+    end
+    return petExists and true or false
 end
 
 -- The mob's own threat situation goes secret for sustained stretches inside a dungeon/raid (see
@@ -1026,38 +1047,54 @@ local function AggroTintColor(unit)
         LogAggroTint(unit, "not-in-combat")
         return nil
     end
-    -- Confirmed live: inside a dungeon/raid (an "addon-restricted map"), WoW itself keeps detailed
-    -- threat values secret for 10-30+ seconds at a stretch - sustained, not a brief blip - with
-    -- only a momentary readable window right as each pull starts. This is a platform restriction,
-    -- not a bug, and there is no secrecy-exempt alternative API: ThreatPlates
-    -- (github.com/Backupiseasy/ThreatPlates, a Forever-adapted fork of a long-established,
-    -- purpose-built threat addon) hits the identical restriction on both UnitThreatSituation and
-    -- the UnitIsUnit-on-the-mob's-target heuristic, and documents it outright
-    -- (Source/Wiki/wow-forever-compatibility.md).
+    -- Confirmed live: inside a dungeon/raid (an "addon-restricted map"), WoW itself keeps
+    -- UnitDetailedThreatSituation's values secret for 10-30+ seconds at a stretch, with only a
+    -- momentary readable window right as each pull starts - a platform restriction, not a bug.
+    -- Switched to the plain, non-Detailed UnitThreatSituation below instead: EllesmereUI's
+    -- EUI_Nameplates_Colors.lua reads and compares it with no secrecy guard at all (see research.md
+    -- Addendum 9), unlike ThreatPlates, whose own compatibility notes claim this sibling is
+    -- secret too - conflicting claims from two working reference addons, so this still guards it
+    -- defensively below rather than trusting either one outright.
     local role = PlayerRole()
-    local isTanking, status, scaledPercent, rawPercent, threatValue = UnitDetailedThreatSituation("player", unit)
-    if S.IsSecret(isTanking) or S.IsSecret(status) then
+    local status = UnitThreatSituation("player", unit)
+    if S.IsSecret(status) then
         LogAggroTint(unit, "secret-threat", role)
         return aggroTintLastBlue[unit] and AGGRO_TINT_COLOR or nil
     end
-    status = status or 0
+    if not status then
+        -- Not on this mob's own threat table at all - nothing to warn about, whether that's
+        -- because nobody's engaged it yet or because it's fighting someone else entirely. Also
+        -- fixes a mild pre-existing inaccuracy: the old Detailed-API version showed blue here too
+        -- (status defaulted to 0, "safe"), which was true but meaningless for a fight the player
+        -- has nothing to do with.
+        aggroTintLastBlue[unit] = nil
+        LogAggroTint(unit, "no-threat-data", role)
+        return nil
+    end
     if role == nil then
-        LogAggroTint(unit, "no-role", role, isTanking, status, scaledPercent, rawPercent, threatValue)
+        LogAggroTint(unit, "no-role", role, status)
         return aggroTintLastBlue[unit] and AGGRO_TINT_COLOR or nil
     end
-    local blue
+    local blue, shared
     if role == "TANK" then
         -- Securely tanking (3) is fine; insecurely tanking (2) warns the tank they may be about
         -- to lose the mob, same as not tanking it at all (0/1).
         blue = (status == 3)
     else
-        -- Healer, Damage, and an undetermined role all share the same "avoid aggro" rule: fine
-        -- only while genuinely low on threat (0); status 1 (over 100%, about to pull aggro) warns
-        -- early, same as actually tanking it (2/3).
-        blue = (status == 0)
+        -- A pet attacking the same mob, reported live: sending the pet in first correctly showed
+        -- blue, but the tint never switched back once the mob's target flipped onto the player -
+        -- two different fixes for that were tried (see research.md Addendum 9), both reasoned
+        -- from secrecy workarounds and both wrong in different ways once tested live. This
+        -- sidesteps the secrecy question for the pet case entirely, ported from EllesmereUI:
+        -- a "you're fine" signal only means something when someone else (a group, or a pet)
+        -- could be holding the mob instead of the player. Solo with neither, being on the threat
+        -- table at all already means the player is the only possible target - showing "fine"
+        -- there would be true but empty, same reasoning as the no-threat-data case above.
+        shared = ThreatShared()
+        blue = shared and (status < 2)
     end
     aggroTintLastBlue[unit] = blue
-    LogAggroTint(unit, blue and "blue" or "normal", role, isTanking, status, scaledPercent, rawPercent, threatValue)
+    LogAggroTint(unit, blue and "blue" or "normal", role, status, shared)
     return blue and AGGRO_TINT_COLOR or nil
 end
 

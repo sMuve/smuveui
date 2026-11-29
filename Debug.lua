@@ -402,9 +402,16 @@ function S:Dump()
         table.insert(debug.aggroTint, "reaction=" .. tostring(Safe(UnitReaction(t, "player"))) ..
             " isPlayer=" .. tostring(Safe(UnitIsPlayer(t))))
         table.insert(debug.aggroTint, "inCombat(target)=" .. tostring(Safe(UnitAffectingCombat(t))))
-        local isTanking, status, scaledPercent, rawPercent, threatValue = UnitDetailedThreatSituation("player", t)
-        table.insert(debug.aggroTint, "isTanking=" .. tostring(Safe(isTanking)) ..
-            " status=" .. tostring(Safe(status)) ..
+        table.insert(debug.aggroTint, "inGroup=" .. tostring(Safe(IsInGroup())) ..
+            " pet exists=" .. tostring(Safe(UnitExists("pet"))))
+        -- Both APIs logged side by side - AggroTintColor() only reads the plain one now (see
+        -- Modules\Nameplates.lua), but the Detailed one stays here too so a dump can confirm
+        -- whether the two actually differ in secrecy, as research.md Addendum 9 assumes.
+        local status = UnitThreatSituation("player", t)
+        table.insert(debug.aggroTint, "plain status=" .. tostring(Safe(status)))
+        local isTanking, dStatus, scaledPercent, rawPercent, threatValue = UnitDetailedThreatSituation("player", t)
+        table.insert(debug.aggroTint, "detailed isTanking=" .. tostring(Safe(isTanking)) ..
+            " status=" .. tostring(Safe(dStatus)) ..
             " scaledPercent=" .. tostring(Safe(scaledPercent)) ..
             " rawPercent=" .. tostring(Safe(rawPercent)) ..
             " threatValue=" .. tostring(Safe(threatValue)))
@@ -421,9 +428,9 @@ function S:Dump()
     if S.aggroTintLog then
         for _, entry in ipairs(S.aggroTintLog) do
             table.insert(debug.aggroTintLog, string.format(
-                "first=%.2f last=%.2f (held %.2fs) unit=%s name=%s decision=%s role=%s | isTanking=%s status=%s scaled=%s raw=%s threat=%s",
+                "first=%.2f last=%.2f (held %.2fs) unit=%s name=%s decision=%s role=%s | status=%s shared=%s",
                 entry.first, entry.last, entry.last - entry.first, entry.unit, entry.name, entry.decision,
-                entry.role, entry.isTanking, entry.status, entry.scaledPercent, entry.rawPercent, entry.threatValue))
+                entry.role, entry.status, entry.shared))
         end
     end
 
