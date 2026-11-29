@@ -21,6 +21,53 @@ local M = S:NewModule("RestedXPSkin")
 -- user's active theme out from under them, so picking "SmuveUI" in RestedXP's own theme settings
 -- (Settings -> Appearance -> Theme) is a one-time step left to the user.
 
+-- RestedXP's flight-timer bars (LibCandyBar-3.0, Timers.lua) are a wholly separate system from its
+-- own theme - a bare "Interface\CHARACTERFRAME\BarFill" texture and LibCandyBar's own shared
+-- default font are both hardcoded in Timers.lua/the library itself, neither ever reads from
+-- RXP:RegisterTheme(). LibCandyBar does expose plain per-bar SetFont/SetTexture methods though
+-- (confirmed via its own source, libs\LibCandyBar-3.0\LibCandyBar-3.0.lua) - addon.StartTimer
+-- (Timers.lua) is the one place that creates or reuses a bar, so wrapping that (rather than
+-- guessing when a bar already exists) catches every one regardless of when the player actually
+-- starts a timer, without touching the shared library's own defaults (which every other addon
+-- embedding LibCandyBar-3.0 also relies on).
+local function ApplyBarStyle(bar)
+    if not bar or not bar.SetFont then
+        return
+    end
+    -- Keeps the bar's own current size/outline flags, only swaps the font file - candyBarLabel is
+    -- an internal field, but one the library's own :GetLabel()/:SetLabel() already reach into the
+    -- same way, so this isn't reaching any further than the library itself does.
+    local label = bar.candyBarLabel
+    local _, size, flags = label and label.GetFont and label:GetFont()
+    pcall(bar.SetFont, bar, S:GetFont(), size or 10, flags or "OUTLINE")
+    local barTextures = S.modules and S.modules.BarTextures
+    local texturePath = barTextures and barTextures.GetTexturePath and barTextures:GetTexturePath()
+    if texturePath and bar.SetTexture then
+        pcall(bar.SetTexture, bar, texturePath)
+    end
+end
+
+local function HookFlightTimers(RXP)
+    if RXP.smuveStartTimerHooked or type(RXP.StartTimer) ~= "function" then
+        return
+    end
+    RXP.smuveStartTimerHooked = true
+    local original = RXP.StartTimer
+    RXP.StartTimer = function(...)
+        local bar = original(...)
+        pcall(ApplyBarStyle, bar)
+        return bar
+    end
+    -- Any bar already running this session (e.g. a /reload mid-flight) - StartTimer itself is only
+    -- reached again the next time one starts or finishes.
+    local container = RXP.RXPFrame and RXP.RXPFrame.BarContainer
+    if container and container.bars then
+        for _, bar in pairs(container.bars) do
+            pcall(ApplyBarStyle, bar)
+        end
+    end
+end
+
 local function BuildTheme()
     return {
         name = "SmuveUI",
@@ -91,5 +138,6 @@ function M:Init()
                 pcall(RXP.v2.UpdateActiveStepTheme, RXP.v2)
             end
         end
+        HookFlightTimers(RXP)
     end
 end

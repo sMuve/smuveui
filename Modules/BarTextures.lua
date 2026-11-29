@@ -69,10 +69,21 @@ function M:GetTextureList()
     return list
 end
 
+-- Forward-declared so M:GetTexturePath (a public accessor for other modules, e.g.
+-- Modules\RestedXPSkin.lua) can call it even though it's defined below.
+local ResolveTexture
+
+-- Public accessor for other modules that need the currently-chosen bar texture's actual file path
+-- (e.g. Modules\RestedXPSkin.lua, for a third-party bar this module itself never touches) - nil
+-- means "DEFAULT"/unresolved, same as ResolveTexture below returns internally.
+function M:GetTexturePath()
+    return ResolveTexture(S.db.appearance.barTexture)
+end
+
 -- Resolves a stored texture name to a path. Returns nil for "DEFAULT" or anything that can't be
 -- found (an addon that registered it got disabled) - ApplyTexture() below then falls back to
 -- that specific bar's own remembered original texture, never erroring (spec FR-005).
-local function ResolveTexture(name)
+function ResolveTexture(name)
     if not name or name == "DEFAULT" then
         return nil
     end
