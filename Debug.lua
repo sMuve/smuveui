@@ -116,10 +116,31 @@ local function Describe(region, depth)
     return table.concat(parts, " | ")
 end
 
-local function Walk(frame, depth, maxDepth, lines)
+-- Protects against "script ran too long". Confirmed live twice now from two unrelated causes -
+-- MinimapCluster's edit-mode selection/highlight nine-slices, and separately Questie's quest-pin
+-- icons (each one its own frame plus 2-3 regions: texture, overlayTexture, glowTexture) - so the
+-- budget charges for EVERY region described, not just every frame walked: the first version only
+-- charged per-frame, which Questie's pin count (regions, not frames, dominating the total work)
+-- blew straight through while the counter was nowhere near zero. budget is created fresh at the
+-- top-level call (depth 0) and threaded through recursion to cap total work across the whole
+-- walk, not just per branch.
+local WALK_FRAME_BUDGET = 1200
+
+local function Walk(frame, depth, maxDepth, lines, budget)
+    if depth == 0 then
+        budget = { remaining = WALK_FRAME_BUDGET }
+    end
     if not frame or frame:IsForbidden() then
         return
     end
+    if budget.remaining <= 0 then
+        if budget.remaining == 0 then
+            table.insert(lines, "... truncated: hit the " .. WALK_FRAME_BUDGET .. "-item dump budget")
+            budget.remaining = -1
+        end
+        return
+    end
+    budget.remaining = budget.remaining - 1
     local ok, line = pcall(Describe, frame, depth)
     table.insert(lines, ok and line or ("error: " .. tostring(line)))
     -- GetRegions()/GetChildren() themselves can throw outright ("Attempt to access forbidden
@@ -130,6 +151,10 @@ local function Walk(frame, depth, maxDepth, lines)
     local regionsOk, regions = pcall(function() return { frame:GetRegions() } end)
     if regionsOk then
         for _, region in ipairs(regions) do
+            if budget.remaining <= 0 then
+                break
+            end
+            budget.remaining = budget.remaining - 1
             local regionOk, regionLine = pcall(Describe, region, depth + 1)
             table.insert(lines, regionOk and regionLine or ("error: " .. tostring(regionLine)))
         end
@@ -140,7 +165,7 @@ local function Walk(frame, depth, maxDepth, lines)
         local childrenOk, children = pcall(function() return { frame:GetChildren() } end)
         if childrenOk then
             for _, child in ipairs(children) do
-                Walk(child, depth + 1, maxDepth, lines)
+                Walk(child, depth + 1, maxDepth, lines, budget)
             end
         else
             table.insert(lines, "error getting children: " .. tostring(children))
@@ -178,7 +203,12 @@ end
 function S:Dump()
     local debug = {
         time = date("%Y-%m-%d %H:%M:%S"),
-        character = (UnitName("player") or "?") .. "-" .. (GetRealmName() or "?"),
+        -- Plain UnitName("player") only ever returns this client's "first name" - matching
+        -- Chat.lua's own CharacterKey() (GetUnitName(player, true)) instead, since this value is
+        -- used below to look up this same character's entry in S.db.chatReceived, which is keyed
+        -- by CharacterKey(). The mismatch silently broke that lookup for any two-part name.
+        character = ((GetUnitName and GetUnitName("player", true)) or UnitName("player") or "?") ..
+            "-" .. (GetRealmName() or "?"),
         build = table.concat({ GetBuildInfo() }, " "),
     }
 
@@ -361,6 +391,42 @@ function S:Dump()
         table.insert(debug.nameplateUnit, "no target")
     end
 
+    -- Aggro tint diagnostics (target the hostile mob in question before dumping) - the raw inputs
+    -- AggroTintColor() in Modules\Nameplates.lua computes from, so a "should be blue but isn't"
+    -- report can be checked against the actual values instead of guessing which branch is wrong.
+    debug.aggroTint = {}
+    if UnitExists("target") then
+        local t = "target"
+        table.insert(debug.aggroTint, "aggroTint setting=" .. tostring(S.db.nameplates.aggroTint))
+        table.insert(debug.aggroTint, "role=" .. tostring(Safe(UnitGroupRolesAssigned("player"))))
+        table.insert(debug.aggroTint, "reaction=" .. tostring(Safe(UnitReaction(t, "player"))) ..
+            " isPlayer=" .. tostring(Safe(UnitIsPlayer(t))))
+        table.insert(debug.aggroTint, "inCombat(target)=" .. tostring(Safe(UnitAffectingCombat(t))))
+        local isTanking, status, scaledPercent, rawPercent, threatValue = UnitDetailedThreatSituation("player", t)
+        table.insert(debug.aggroTint, "isTanking=" .. tostring(Safe(isTanking)) ..
+            " status=" .. tostring(Safe(status)) ..
+            " scaledPercent=" .. tostring(Safe(scaledPercent)) ..
+            " rawPercent=" .. tostring(Safe(rawPercent)) ..
+            " threatValue=" .. tostring(Safe(threatValue)))
+    else
+        table.insert(debug.aggroTint, "no target")
+    end
+
+    -- Every distinct aggro-tint decision per nameplate (Modules\Nameplates.lua's S.aggroTintLog),
+    -- with how long each one held - unlike debug.aggroTint above (a snapshot of only whatever's
+    -- targeted right now), this is a history, so a "it was wrong a moment ago" report can be read
+    -- back after the fact instead of needing to be caught live, and "last - first" shows whether a
+    -- state (e.g. secret threat values) was momentary or persisted for the rest of the fight.
+    debug.aggroTintLog = {}
+    if S.aggroTintLog then
+        for _, entry in ipairs(S.aggroTintLog) do
+            table.insert(debug.aggroTintLog, string.format(
+                "first=%.2f last=%.2f (held %.2fs) unit=%s name=%s decision=%s role=%s | isTanking=%s status=%s scaled=%s raw=%s threat=%s",
+                entry.first, entry.last, entry.last - entry.first, entry.unit, entry.name, entry.decision,
+                entry.role, entry.isTanking, entry.status, entry.scaledPercent, entry.rawPercent, entry.threatValue))
+        end
+    end
+
     -- Full region/child walk of the level badge and classification icon specifically - to find
     -- whatever draws the bright yellow "this is your target" border around the level badge, which
     -- isn't playerLevelDiffIcon itself (confirmed live that one's already darkened correctly).
@@ -450,10 +516,23 @@ function S:Dump()
         Walk(CalendarFrame, 0, 2, debug.calendar)
     end
 
-    -- Chat windows as the client stores them, and the shared layout's state.
+    -- Chat windows as the client stores them, and the shared layout's state. The module's own
+    -- started/ready/baseline fields (set by M:Init's PLAYER_ENTERING_WORLD handler) tell a sync
+    -- that never ran yet (ready=false - still inside the 3s delay, or never fired at all) apart
+    -- from one that ran but found nothing to apply (ready=true, received already == shared stamp)
+    -- - added to chase a bug where login leaves a character on the wrong settings but an immediate
+    -- /reload right after fixes it, which needs to know whether the sync block ran at all at login.
+    local chatModule = S.modules and S.modules.Chat
     debug.chat = {
         "shared stamp: " .. tostring(S.db.chatLayout and S.db.chatLayout.stamp),
         "received here: " .. tostring(S.db.chatReceived and S.db.chatReceived[debug.character]),
+        "qol.chatSync: " .. tostring(S.db.qol and S.db.qol.chatSync),
+        "module: started=" .. tostring(chatModule and chatModule.started) ..
+            " ready=" .. tostring(chatModule and chatModule.ready) ..
+            " hasBaseline=" .. tostring(chatModule and chatModule.baseline ~= nil),
+        "layout.version=" .. tostring(S.db.chatLayout and S.db.chatLayout.version) ..
+            " #windows=" .. tostring(S.db.chatLayout and S.db.chatLayout.windows and
+                (function() local n = 0 for _ in pairs(S.db.chatLayout.windows) do n = n + 1 end return n end)()),
     }
     for id = 1, 10 do
         local name, fontSize, _, _, _, alpha, shown, locked, docked = GetChatWindowInfo(id)
@@ -1234,9 +1313,15 @@ function S:Dump()
 
     -- Modules that are switched off.
     -- The minimap's own frame tree - researched for removing the circular border art and adding a
-    -- plain black one affected by dark mode instead.
+    -- plain black one affected by dark mode instead. Depth 6 kept re-triggering "script ran too
+    -- long" live - confirmed twice now from two unrelated causes (edit-mode selection nine-slices,
+    -- then separately Questie's quest-pin icons), even after the item budget above was tightened
+    -- both times. The border art this was actually researching lives within the first couple of
+    -- levels (MinimapCluster's own direct children); anything deeper is exactly the kind of
+    -- unbounded third-party clutter that kept blowing the budget, so depth is cut to 2 rather than
+    -- tuning the budget a third time.
     debug.minimap = {}
-    Walk(MinimapCluster or Minimap, 0, 6, debug.minimap)
+    Walk(MinimapCluster or Minimap, 0, 2, debug.minimap)
 
     -- Registered NineSlice border layout names - researched to borrow a stock ornate border for
     -- the square minimap (NineSliceUtil.ApplyLayoutByName can apply one to any plain frame, not
