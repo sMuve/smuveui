@@ -920,13 +920,79 @@ end
 -- Forever-specific fallback path that WoW Forever doesn't populate meaningful spec-role data, so
 -- UnitGroupRolesAssigned is the only reliable source on this client (see specs\015-nameplate-
 -- aggro-tint\research.md).
-local function IsAttackingPlayer(unit)
-    local isTanking = UnitDetailedThreatSituation("player", unit)
-    if S.IsSecret(isTanking) then
-        return nil
+--
+-- The second return ("status") is used rather than just the first ("isTanking") because it's the
+-- same finer-grained signal the default UI's own threat warning colors are built from: nil/0 (low
+-- threat), 1 (over 100% threat but not yet the target - about to pull aggro), 2 (the target, but
+-- insecurely - another unit is about to pull it away), 3 (the target, securely). isTanking alone
+-- only distinguishes {0,1} from {2,3}, which misses the early-warning cases (status 1 and 2) this
+-- feature exists for. A mob with no threat table entry at all (not in combat with anyone)
+-- legitimately returns nil for status - that's "no threat", the same as 0, not "unknown".
+
+-- A rolling history of every blue/not-blue CHANGE, read back by /smuve dump's debug.aggroTintLog.
+-- A single live snapshot can't catch a case reported after the fact ("it was wrong a moment
+-- ago") - by the time the dump runs, the state has already moved on. Logging every evaluation
+-- (rather than just changes) was tried first and confirmed live to flood the buffer within about
+-- a second of combat - UNIT_THREAT_LIST_UPDATE fires constantly for every unit in every nearby
+-- fight, so a fixed-size log of every repaint evicts the one actually-interesting transition long
+-- before anyone notices something's wrong and runs the dump. Deduping by UnitGUID was tried next
+-- and confirmed live to still log every single call unchanged - UnitGUID is itself secret on a
+-- nameplate unit in combat on this client, so the "is this a real change" check silently never
+-- activated. The unit token itself (a plain string like "nameplate7", never secret) is used
+-- instead; it's reused for a different mob eventually, but not within the same instant a repaint
+-- burst fires, which is the only thing this dedup needs to survive.
+S.aggroTintLog = S.aggroTintLog or {}
+local AGGRO_TINT_LOG_CAP = 60
+local aggroTintEntryByUnit = {} -- unit token -> its current (most recent) log entry table
+
+local function LogSafe(value)
+    if S.IsSecret(value) then
+        return "<secret>"
     end
-    return isTanking
+    return tostring(value)
 end
+
+-- decision is "blue", "normal", or the name of whichever early-exit gate fired (e.g.
+-- "not-in-combat") - every exit point below logs, not just the final success path, because a
+-- bail-out is exactly as likely to be "what actually happened" as a resolved blue/normal verdict,
+-- and silently skipping those was confirmed live to make real bail-outs invisible in this log.
+-- Entries track a first/last timestamp rather than being one-shot: a decision that repeats on
+-- every subsequent evaluation (e.g. a mob stuck on "secret-threat" for the rest of a fight)
+-- updates its existing entry's "last" time in place instead of silently vanishing into dedup, so
+-- the dump can show whether a state was momentary or persisted - confirmed live as the open
+-- question the first version of this log (plain strings, no duration) couldn't answer.
+local function LogAggroTint(unit, decision, role, isTanking, status, scaledPercent, rawPercent, threatValue)
+    local now = GetTime()
+    local entry = aggroTintEntryByUnit[unit]
+    if entry and entry.decision == decision then
+        entry.last = now
+        return
+    end
+    entry = {
+        unit = unit, decision = decision, role = tostring(role),
+        isTanking = LogSafe(isTanking), status = LogSafe(status),
+        scaledPercent = LogSafe(scaledPercent), rawPercent = LogSafe(rawPercent), threatValue = LogSafe(threatValue),
+        name = LogSafe(UnitName(unit)), first = now, last = now,
+    }
+    aggroTintEntryByUnit[unit] = entry
+    local log = S.aggroTintLog
+    table.insert(log, entry)
+    while #log > AGGRO_TINT_LOG_CAP do
+        table.remove(log, 1)
+    end
+end
+
+-- The mob's own threat situation goes secret for sustained stretches inside a dungeon/raid (see
+-- the comment below) - but "leave the bar alone" while secret isn't actually enough on its own,
+-- confirmed live: Blizzard's own health-driven repaint (CompactUnitFrame's native
+-- SetStatusBarColor call, which fires on every hit the mob takes - constant during combat) runs
+-- BEFORE our hooksecurefunc callback, overwriting the bar with its own default reaction color
+-- first. "Leaving it alone" on our end just means we don't fight back against that overwrite, so
+-- it was losing that race almost every hit, not occasionally. The actual fix: remember the last
+-- resolved blue/not-blue verdict per unit and keep ACTIVELY RE-ASSERTING it while secret, the same
+-- way the non-secret path already wins this exact race every time by repainting after every
+-- Blizzard-triggered call via the same hook.
+local aggroTintLastBlue = {} -- unit token -> last resolved blue boolean, reset when the unit stops being a live hostile-in-combat candidate
 
 local function AggroTintColor(unit)
     if not DB().aggroTint then
@@ -934,26 +1000,65 @@ local function AggroTintColor(unit)
     end
     local exists = UnitExists(unit)
     if S.IsSecret(exists) or not exists then
+        aggroTintLastBlue[unit] = nil
+        LogAggroTint(unit, "no-exists")
         return nil
     end
     local isPlayer = UnitIsPlayer(unit)
     if S.IsSecret(isPlayer) or isPlayer then
+        aggroTintLastBlue[unit] = nil
+        LogAggroTint(unit, "is-player")
         return nil
     end
     local reaction = UnitReaction(unit, "player")
     if not reaction or S.IsSecret(reaction) or reaction > 3 then
+        aggroTintLastBlue[unit] = nil
+        LogAggroTint(unit, "not-hostile")
         return nil
     end
+    -- Only meaningful mid-fight: an idle, unpulled mob has no threat situation at all, which would
+    -- otherwise read as status 0 ("safe") and tint it blue despite there being no fight to be safe
+    -- in yet. Gating on the mob's own combat state (rather than the player's) still tints it
+    -- correctly once the mob is engaged by anyone, even before the player personally has threat.
+    local inCombat = UnitAffectingCombat(unit)
+    if S.IsSecret(inCombat) or not inCombat then
+        aggroTintLastBlue[unit] = nil
+        LogAggroTint(unit, "not-in-combat")
+        return nil
+    end
+    -- Confirmed live: inside a dungeon/raid (an "addon-restricted map"), WoW itself keeps detailed
+    -- threat values secret for 10-30+ seconds at a stretch - sustained, not a brief blip - with
+    -- only a momentary readable window right as each pull starts. This is a platform restriction,
+    -- not a bug, and there is no secrecy-exempt alternative API: ThreatPlates
+    -- (github.com/Backupiseasy/ThreatPlates, a Forever-adapted fork of a long-established,
+    -- purpose-built threat addon) hits the identical restriction on both UnitThreatSituation and
+    -- the UnitIsUnit-on-the-mob's-target heuristic, and documents it outright
+    -- (Source/Wiki/wow-forever-compatibility.md).
     local role = PlayerRole()
-    local attacking = IsAttackingPlayer(unit)
-    if role == nil or attacking == nil then
-        return nil
+    local isTanking, status, scaledPercent, rawPercent, threatValue = UnitDetailedThreatSituation("player", unit)
+    if S.IsSecret(isTanking) or S.IsSecret(status) then
+        LogAggroTint(unit, "secret-threat", role)
+        return aggroTintLastBlue[unit] and AGGRO_TINT_COLOR or nil
     end
+    status = status or 0
+    if role == nil then
+        LogAggroTint(unit, "no-role", role, isTanking, status, scaledPercent, rawPercent, threatValue)
+        return aggroTintLastBlue[unit] and AGGRO_TINT_COLOR or nil
+    end
+    local blue
     if role == "TANK" then
-        return attacking and AGGRO_TINT_COLOR or nil
+        -- Securely tanking (3) is fine; insecurely tanking (2) warns the tank they may be about
+        -- to lose the mob, same as not tanking it at all (0/1).
+        blue = (status == 3)
+    else
+        -- Healer, Damage, and an undetermined role all share the same "avoid aggro" rule: fine
+        -- only while genuinely low on threat (0); status 1 (over 100%, about to pull aggro) warns
+        -- early, same as actually tanking it (2/3).
+        blue = (status == 0)
     end
-    -- Healer, Damage, and an undetermined role all share the same "avoid aggro" rule.
-    return (not attacking) and AGGRO_TINT_COLOR or nil
+    aggroTintLastBlue[unit] = blue
+    LogAggroTint(unit, blue and "blue" or "normal", role, isTanking, status, scaledPercent, rawPercent, threatValue)
+    return blue and AGGRO_TINT_COLOR or nil
 end
 
 local function PlateBarColor(unit)
@@ -984,6 +1089,10 @@ end
 local barPainting = false
 local barColorHooked = setmetatable({}, { __mode = "k" }) -- health bar -> true
 local barUnit = setmetatable({}, { __mode = "k" })         -- health bar -> its current unit token
+local barFrame = setmetatable({}, { __mode = "k" })        -- health bar -> its nameplate frame
+-- Forward-declared: defined further below, but ApplyBarColor's hook (right below) needs to call
+-- it so the name text repaints in lockstep whenever Blizzard touches the health bar first.
+local PaintNameColor
 
 local function PaintBarColor(healthBar)
     local unit = barUnit[healthBar]
@@ -1011,11 +1120,23 @@ local function ApplyBarColor(frame, unit)
     -- The health bar object is pooled and reused for a different unit later, so the callback
     -- below looks this up fresh each time rather than closing over the unit from here.
     barUnit[healthBar] = unit
+    barFrame[healthBar] = frame
     if not barColorHooked[healthBar] then
         barColorHooked[healthBar] = true
         hooksecurefunc(healthBar, "SetStatusBarColor", function(self)
             if not barPainting then
                 pcall(PaintBarColor, self)
+                -- Whichever widget Blizzard's own code touches first (this one, or the name
+                -- text's SetVertexColor below) repaints BOTH, instead of waiting for whatever
+                -- independently-timed trigger eventually touches the other one too - confirmed
+                -- live that the two drifting apart (name turning blue before the health bar, by
+                -- a visible beat) wasn't fixed by routing both through the same threat-event
+                -- repaint alone, since Blizzard's own native calls to each still fire separately.
+                local frame2 = barFrame[self]
+                local name = frame2 and frame2.name
+                if name and Accessible(name) then
+                    pcall(PaintNameColor, name)
+                end
             end
         end)
     end
@@ -1052,7 +1173,7 @@ local nameColorHooked = setmetatable({}, { __mode = "k" }) -- name fontstring ->
 local nameUnit = setmetatable({}, { __mode = "k" })        -- name fontstring -> its current unit token
 local nameFrame = setmetatable({}, { __mode = "k" })       -- name fontstring -> its nameplate frame
 
-local function PaintNameColor(name)
+function PaintNameColor(name)
     local unit = nameUnit[name]
     if not unit then
         return
@@ -1095,6 +1216,13 @@ local function ApplyNameColor(frame, unit)
         hooksecurefunc(name, "SetVertexColor", function(self)
             if not namePainting then
                 pcall(PaintNameColor, self)
+                -- Symmetric with ApplyBarColor's hook above: whichever widget gets touched first
+                -- repaints both.
+                local frame2 = nameFrame[self]
+                local healthBar = frame2 and frame2.HealthBarsContainer and frame2.HealthBarsContainer.healthBar
+                if healthBar and Accessible(healthBar) then
+                    pcall(PaintBarColor, healthBar)
+                end
             end
         end)
     end
@@ -1996,7 +2124,10 @@ function M:Init()
     end)
     -- Aggro tint depends on threat/role, neither of which reliably makes the client re-call
     -- SetStatusBarColor on its own, unlike a health or reaction change - so these two repaint
-    -- every bound plate directly instead of waiting on that hook.
+    -- every bound plate directly instead of waiting on that hook. The name text is repainted here
+    -- too, not just the health bar - its own SetVertexColor hook fires independently (and sooner,
+    -- confirmed live: the name turned blue on a pull before the health bar did) from whatever
+    -- Blizzard does to trigger it, so without this the two widgets drift out of sync.
     local function RepaintVisiblePlates()
         if not DB().aggroTint then
             return
@@ -2006,8 +2137,17 @@ function M:Init()
             if healthBar and Accessible(healthBar) then
                 pcall(PaintBarColor, healthBar)
             end
+            local name = set.frame and set.frame.name
+            if name and Accessible(name) then
+                pcall(PaintNameColor, name)
+            end
         end
     end
+    -- UNIT_THREAT_SITUATION_UPDATE alone isn't enough here - confirmed via EllesmereUI's and
+    -- BetterBlizzPlates' own threat-tint code, both of which key a mob/plate-side repaint off
+    -- UNIT_THREAT_LIST_UPDATE ("this mob's threat order changed"), using SITUATION_UPDATE only for
+    -- a specific tracked unit's own tanking-flag flip, never alone as a plate repaint trigger.
+    S:On("UNIT_THREAT_LIST_UPDATE", RepaintVisiblePlates)
     S:On("UNIT_THREAT_SITUATION_UPDATE", RepaintVisiblePlates)
     S:On("PLAYER_ROLES_ASSIGNED", RepaintVisiblePlates)
     -- New spells (a purge learned) change which buffs glow: buttons are rebuilt.
