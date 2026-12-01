@@ -1061,16 +1061,11 @@ local function AggroTintColor(unit)
         LogAggroTint(unit, "secret-threat", role)
         return aggroTintLastBlue[unit] and AGGRO_TINT_COLOR or nil
     end
-    if not status then
-        -- Not on this mob's own threat table at all - nothing to warn about, whether that's
-        -- because nobody's engaged it yet or because it's fighting someone else entirely. Also
-        -- fixes a mild pre-existing inaccuracy: the old Detailed-API version showed blue here too
-        -- (status defaulted to 0, "safe"), which was true but meaningless for a fight the player
-        -- has nothing to do with.
-        aggroTintLastBlue[unit] = nil
-        LogAggroTint(unit, "no-threat-data", role)
-        return nil
-    end
+    -- Not on this mob's own threat table at all (nil) is an even safer signal than status 0 (on
+    -- the table, just low) - confirmed live as the Fade bug: dropping threat low enough to fall
+    -- off the table entirely kept showing the normal/red color instead of blue, because this used
+    -- to early-return nil (no override) here instead of treating it as "safe" like status 0.
+    status = status or 0
     if role == nil then
         LogAggroTint(unit, "no-role", role, status)
         return aggroTintLastBlue[unit] and AGGRO_TINT_COLOR or nil
@@ -1089,9 +1084,15 @@ local function AggroTintColor(unit)
         -- a "you're fine" signal only means something when someone else (a group, or a pet)
         -- could be holding the mob instead of the player. Solo with neither, being on the threat
         -- table at all already means the player is the only possible target - showing "fine"
-        -- there would be true but empty, same reasoning as the no-threat-data case above.
+        -- there would be true but empty.
+        --
+        -- status == 0 only, not < 2: status 1 means over-100% relative threat but not yet the
+        -- mob's actual target - the early warning this feature exists for (see research.md's
+        -- original Decision, sourced from Blizzard's documented status semantics). A stray "< 2"
+        -- introduced while porting this from EllesmereUI showed blue there instead, confirmed
+        -- live holding for 16+ seconds on a Healer about to pull aggro.
         shared = ThreatShared()
-        blue = shared and (status < 2)
+        blue = shared and (status == 0)
     end
     aggroTintLastBlue[unit] = blue
     LogAggroTint(unit, blue and "blue" or "normal", role, status, shared)
