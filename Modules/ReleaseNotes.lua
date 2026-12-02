@@ -223,6 +223,21 @@ local function CreatePopup()
     frame:Hide()
     table.insert(UISpecialFrames, frame:GetName())
 
+    -- PortraitFrameTemplate's own CloseButton is wired to UIPanelCloseButton_OnClick ->
+    -- HideUIPanel(), which blocks EVERY addon's show/hide of ANY UI panel while in combat
+    -- (UIParentPanelManager.lua's CheckProtectedFunctionsAllowed - "We no longer allow addons to
+    -- show or hide UI panels in combat"), regardless of whether that specific panel is actually
+    -- protected. Confirmed live as the reason this popup's close button did nothing in combat -
+    -- genuinely unclosable if a login happens to land you next to something that aggros right
+    -- away. This frame never uses the "area"/FramePositionManager side of HideUIPanel anyway (it's
+    -- positioned with a plain SetPoint("CENTER")), so a direct :Hide() is simpler and never
+    -- combat-gated - unlike HideUIPanel, nothing here needs secure code to run it. The Escape key
+    -- itself was never affected: UISpecialFrames' own CloseSpecialWindows (UIParentPanelManager.lua)
+    -- already calls frame:Hide() directly too, via securecall from Blizzard's own protected code.
+    if frame.CloseButton then
+        frame.CloseButton:SetScript("OnClick", function() frame:Hide() end)
+    end
+
     if frame.SetTitle then
         frame:SetTitle("SmuveUI - What's New")
     elseif frame.TitleText then
