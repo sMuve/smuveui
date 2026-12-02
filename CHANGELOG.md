@@ -2,6 +2,9 @@
 
 All notable changes to this addon are documented here.
 
+## 0.13.2 - 2026-12-02
+- Fixed the "What's New" and Options windows' close button doing nothing while in combat.
+
 ## 0.13.1 - 2026-12-02
 - The aggro tint (Experimental) now colors nameplates correctly in more cases, including threat-reducing abilities and secondary targets picking up aggro.
 

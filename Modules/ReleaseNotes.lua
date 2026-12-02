@@ -7,6 +7,9 @@ local M = S:NewModule("ReleaseNotes")
 -- specs/012-release-notes-popup/research.md §1. Newest first, matching CHANGELOG.md's own layout -
 -- never reorder independently of a new release (research.md §3 relies on this order).
 local ENTRIES = {
+    { version = "0.13.2", notes = {
+        "Fixed the \"What's New\" and Options windows' close button doing nothing while in combat.",
+    } },
     { version = "0.13.1", notes = {
         "The aggro tint (Experimental) now colors nameplates correctly in more cases, including threat-reducing abilities and secondary targets picking up aggro.",
     } },
