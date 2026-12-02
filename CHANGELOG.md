@@ -2,6 +2,9 @@
 
 All notable changes to this addon are documented here.
 
+## 0.13.1 - 2026-12-02
+- The aggro tint (Experimental) now colors nameplates correctly in more cases, including threat-reducing abilities and secondary targets picking up aggro.
+
 ## 0.13.0 - 2026-11-29
 - New (Experimental): an aggro tint for hostile nameplates - turn it on in Options > Nameplates > "Aggro tint (Experimental)".
 
