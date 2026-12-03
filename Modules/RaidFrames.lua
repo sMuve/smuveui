@@ -14,12 +14,15 @@ local function DB()
     return S.db.raidFrames
 end
 
+local AF = AuraUtil and AuraUtil.AuraFilters
+
 -- ============================================================================
 -- Capability check
 -- ============================================================================
 
 local function Supported()
-    return CreateFrame and AuraUtil and AuraUtil.AuraFilters and AuraUtil.CreateFilterString and
+    return CreateFrame and AuraUtil and AuraUtil.AuraFilters and AuraUtil.AuraFilters.CrowdControl and
+        AuraUtil.CreateFilterString and
         AnchorUtil and AnchorUtil.FlowDirection and EditModeManagerFrame and
         EditModeManagerFrame.GetRaidFrameWidth and EditModeManagerFrame.GetRaidFrameHeight and
         S.modules.Nameplates and S.modules.Nameplates.InitAuraButton ~= nil
@@ -280,7 +283,9 @@ local function CategorySizes(frame)
     local debuffSize = math.floor(height * (db.debuffSizePercent or 33) / 100 + 0.5)
     local bossDebuffSize = math.floor(debuffSize * (db.bossDebuffScale or 1.3) + 0.5)
     local defensiveSize = math.floor(height * (db.defensiveSizePercent or 55) / 100 + 0.5)
-    return math.max(buffSize, 1), math.max(debuffSize, 1), math.max(bossDebuffSize, 1), math.max(defensiveSize, 1)
+    local ccSize = math.floor(height * (db.ccSizePercent or 70) / 100 + 0.5)
+    return math.max(buffSize, 1), math.max(debuffSize, 1), math.max(bossDebuffSize, 1), math.max(defensiveSize, 1),
+        math.max(ccSize, 1)
 end
 
 -- ============================================================================
@@ -291,7 +296,12 @@ local RAID_MAX_BUFFS = 6
 local RAID_MAX_DEBUFFS = 5
 local RAID_MAX_BIG_DEBUFFS = 2
 local RAID_MAX_DEFENSIVE = 3
+local RAID_MAX_CC = 2
 local ICON_GAP = 1
+
+-- Crowd control gets excluded from the ordinary debuff groups below, so it only ever renders in
+-- its own container, right of the frame.
+local NOT_CC = "!" .. (AF and AF.CrowdControl or "CROWD_CONTROL")
 
 local function RaidFilter(...)
     return AuraUtil.CreateFilterString(...)
@@ -306,9 +316,9 @@ local function EnsureAuraContainers(frame)
     state = {}
     frameState[frame] = state
 
-    local buffSize, debuffSize, bossDebuffSize, defensiveSize = CategorySizes(frame)
-    state.buffBaseSize, state.debuffBaseSize, state.bossDebuffBaseSize, state.defensiveBaseSize =
-        buffSize, debuffSize, bossDebuffSize, defensiveSize
+    local buffSize, debuffSize, bossDebuffSize, defensiveSize, ccSize = CategorySizes(frame)
+    state.buffBaseSize, state.debuffBaseSize, state.bossDebuffBaseSize, state.defensiveBaseSize, state.ccBaseSize =
+        buffSize, debuffSize, bossDebuffSize, defensiveSize, ccSize
 
     -- 1x1 anchor frames in the frame's two bottom corners, so the "which side" setting can swap
     -- what anchors to which corner without recomputing anchor math every time.
@@ -342,10 +352,11 @@ local function EnsureAuraContainers(frame)
     buffContainer:SetEnabled(false)
     state.buffContainer = buffContainer
 
-    -- Debuffs (every source - a debuff matters regardless of who applied it).
+    -- Debuffs (every source - a debuff matters regardless of who applied it). Crowd control is
+    -- excluded here so it only ever renders in its own container, right of the frame.
     local debuffContainer = CreateFrame("AuraContainer", nil, frame, "CustomAuraContainerTemplate")
     debuffContainer:SetFrameLevel(buffContainer:GetFrameLevel() + 10)
-    debuffContainer:AddAuraGroup("DebuffsBig", RaidFilter("HARMFUL"), {
+    debuffContainer:AddAuraGroup("DebuffsBig", RaidFilter("HARMFUL", NOT_CC), {
         maxFrameCount = RAID_MAX_BIG_DEBUFFS,
         candidateFilters = { isBossOrRoleAura = true, excludeSpellIDs = EXCLUDED_NOISE_AURAS, isFriendly = true },
         initializeFrame = function(auraFrame)
@@ -353,7 +364,7 @@ local function EnsureAuraContainers(frame)
         end,
         layout = { elementSpacing = ICON_GAP, lineSpacing = ICON_GAP },
     })
-    debuffContainer:AddAuraGroup("DebuffsNormal", RaidFilter("HARMFUL"), {
+    debuffContainer:AddAuraGroup("DebuffsNormal", RaidFilter("HARMFUL", NOT_CC), {
         maxFrameCount = RAID_MAX_DEBUFFS,
         candidateFilters = { isBossOrRoleAura = false, excludeSpellIDs = EXCLUDED_NOISE_AURAS, isFriendly = true },
         initializeFrame = function(auraFrame)
@@ -363,6 +374,22 @@ local function EnsureAuraContainers(frame)
     })
     debuffContainer:SetEnabled(false)
     state.debuffContainer = debuffContainer
+
+    -- Crowd control - every source, always right of the member frame (not an anchorable corner
+    -- like buffs/debuffs) so it reads as a distinct "this member is locked down" signal rather
+    -- than blending into the ordinary debuff row.
+    local ccContainer = CreateFrame("AuraContainer", nil, frame, "CustomAuraContainerTemplate")
+    ccContainer:SetFrameLevel(debuffContainer:GetFrameLevel() + 10)
+    ccContainer:AddAuraGroup("CrowdControl", RaidFilter("HARMFUL", AF.CrowdControl), {
+        maxFrameCount = RAID_MAX_CC,
+        candidateFilters = { isFriendly = true },
+        initializeFrame = function(auraFrame)
+            InitAuraButton(auraFrame, ccSize, false, "CC")
+        end,
+        layout = { elementSpacing = ICON_GAP, lineSpacing = ICON_GAP },
+    })
+    ccContainer:SetEnabled(false)
+    state.ccContainer = ccContainer
 
     -- Defensive cooldowns - native big-defensive filter, plus the curated list it misses, plus an
     -- optional fallback to the generic "important" filter.
@@ -438,6 +465,13 @@ local function ApplySides(frame, state)
         state.defensiveContainer:SetFlowLayoutGrowthDirection(AnchorUtil.FlowDirection.Right, AnchorUtil.FlowDirection.Down)
         state.defensiveContainer:SetPoint("CENTER", frame, "CENTER", db.defensiveOffsetX or 0, db.defensiveOffsetY or 0)
     end
+
+    -- Crowd control: always right of the frame itself (not a corner/side the other categories
+    -- can be moved to), growing further right as more than one lands at once.
+    state.ccContainer:ClearAllPoints()
+    state.ccContainer:SetFlowLayoutAnchorPoint("LEFT")
+    state.ccContainer:SetFlowLayoutGrowthDirection(AnchorUtil.FlowDirection.Right, AnchorUtil.FlowDirection.Up)
+    state.ccContainer:SetPoint("LEFT", frame, "RIGHT", db.ccOffsetX or 4, db.ccOffsetY or 0)
 end
 
 local function ApplyAnchors(frame, state)
@@ -457,7 +491,7 @@ end
 -- Live rescale (never rebuilds the icons - just scales the whole container against the size it
 -- was created at).
 local function ApplySizing(frame, state)
-    local buffSize, debuffSize, bossDebuffSize, defensiveSize = CategorySizes(frame)
+    local buffSize, debuffSize, bossDebuffSize, defensiveSize, ccSize = CategorySizes(frame)
     local buffMax = math.max(buffSize, 1)
     state.buffContainer:SetFlowLayoutMaximumLineSize(3 * (buffMax + ICON_GAP))
     if state.buffBaseSize > 0 then
@@ -473,6 +507,12 @@ local function ApplySizing(frame, state)
     state.defensiveContainer:SetFlowLayoutMaximumLineSize(RAID_MAX_DEFENSIVE * (defensiveSize + ICON_GAP))
     if state.defensiveBaseSize > 0 then
         state.defensiveContainer:SetScale(defensiveSize / state.defensiveBaseSize)
+    end
+
+    local ccMax = math.max(DB().ccMax or RAID_MAX_CC, 1)
+    state.ccContainer:SetFlowLayoutMaximumLineSize(ccMax * (ccSize + ICON_GAP))
+    if state.ccBaseSize > 0 then
+        state.ccContainer:SetScale(ccSize / state.ccBaseSize)
     end
 end
 
@@ -506,14 +546,14 @@ local function RefreshAuras(frame)
 
     local unit = frame.displayedUnit or frame.unit
     if not unit or unit:match("target") then
-        HideContainers(state, state.buffContainer, state.debuffContainer, state.defensiveContainer)
+        HideContainers(state, state.buffContainer, state.debuffContainer, state.defensiveContainer, state.ccContainer)
         return
     end
 
     local unreachable = (UnitPhaseReason and UnitPhaseReason(unit) ~= nil) or
         (UnitIsVisible and not UnitIsVisible(unit))
     if unreachable then
-        HideContainers(state, state.buffContainer, state.debuffContainer, state.defensiveContainer)
+        HideContainers(state, state.buffContainer, state.debuffContainer, state.defensiveContainer, state.ccContainer)
         return
     end
 
@@ -533,6 +573,11 @@ local function RefreshAuras(frame)
 
     ShowContainer(state.buffContainer, unit)
     ShowContainer(state.debuffContainer, unit)
+    if DB().ccEnabled then
+        ShowContainer(state.ccContainer, unit)
+    else
+        HideContainers(state, state.ccContainer)
+    end
 end
 
 local function TeardownFrame(frame)
@@ -540,7 +585,7 @@ local function TeardownFrame(frame)
     if not state then
         return
     end
-    HideContainers(state, state.buffContainer, state.debuffContainer, state.defensiveContainer)
+    HideContainers(state, state.buffContainer, state.debuffContainer, state.defensiveContainer, state.ccContainer)
 end
 
 function M:RefreshFrame(frame)
@@ -556,6 +601,7 @@ function M:RefreshFrame(frame)
     local db = DB()
     state.defensiveContainer:SetAuraGroupMaxFrameCount("DefensivesImportant",
         db.defensiveShowImportant and RAID_MAX_DEFENSIVE or 0)
+    state.ccContainer:SetAuraGroupMaxFrameCount("CrowdControl", db.ccMax or RAID_MAX_CC)
     ApplySizing(frame, state)
     RefreshAuras(frame)
 end

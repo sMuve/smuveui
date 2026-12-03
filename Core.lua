@@ -161,6 +161,11 @@ S.defaults = {
         defensiveOffsetX = 0,
         defensiveOffsetY = 0,
         defensiveShowImportant = false, -- also show the generic "important" filter as a fallback
+        ccEnabled = true,       -- crowd control icon(s), right of the member frame
+        ccSizePercent = 70,
+        ccOffsetX = 4,
+        ccOffsetY = 0,
+        ccMax = 2,
         healthTextMode = "DEFAULT",     -- "DEFAULT" | "CLASS" | "CUSTOM"
         healthTextCustomColor = { r = 1, g = 1, b = 1 },
         nameClassColor = false,

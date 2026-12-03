@@ -920,7 +920,8 @@ CATEGORIES[17] = { key = "raidFrames", title = "Raid & Party Frames", build = fu
     if not S.modules.RaidFrames:IsSupported() then
         Note(layout, "This client doesn't offer the aura containers this needs, so it's inactive.")
     end
-    Checkbox(layout, "Enable", "Shows buffs, debuffs and defensive cooldowns on every party/raid member frame. Buffs and debuffs together are one switch, not three.", RF("enabled"))
+    Checkbox(layout, "Enable", "Shows buffs, debuffs, defensive cooldowns and crowd control on every party/raid member frame. These are one switch, not several.", RF("enabled"))
+    Note(layout, "Requires \"Use Raid-Style Party Frames\" option. The default (non-raid-style) party frames use a different frame type that none of this can attach to.")
     Checkbox(layout, "Color debuff borders by type",
         "Debuff icons get a border colored by dispel type (Magic, Curse, Disease, Poison). Off shows the plain black border every icon otherwise has.",
         Setting("appearance", "debuffTypeColorsRaid", "RaidFrames"))
@@ -943,6 +944,14 @@ CATEGORIES[17] = { key = "raidFrames", title = "Raid & Party Frames", build = fu
         RF("defensivePosition"))
     Slider(layout, "X offset", "Moves the defensive-cooldown display left (negative) or right.", -60, 60, 1, RF("defensiveOffsetX"))
     Slider(layout, "Y offset", "Moves the defensive-cooldown display down (negative) or up.", -60, 60, 1, RF("defensiveOffsetY"))
+
+    Header(layout, "Crowd Control (right of the frame)")
+    Checkbox(layout, "Enable", "Shows a stun, polymorph or other crowd control debuff on the member as its own icon right of the frame, separate from the ordinary debuff row, so it's never missed.", RF("ccEnabled"))
+    local getCCSize, setCCSize = RF("ccSizePercent")
+    Slider(layout, "Icon size", "Size of crowd control icons, as a percent of the member frame's height.", 10, 100, 1, getCCSize, setCCSize, "%")
+    Slider(layout, "Maximum", "How many crowd control effects are shown at once.", 1, 4, 1, RF("ccMax"))
+    Slider(layout, "X offset", "Moves the crowd control display left (negative) or right of the frame's edge.", -60, 60, 1, RF("ccOffsetX"))
+    Slider(layout, "Y offset", "Moves the crowd control display down (negative) or up.", -60, 60, 1, RF("ccOffsetY"))
 
     Header(layout, "Frame Styling")
     Dropdown(layout, "Health value color", "How the health number on each member frame is colored.",
