@@ -283,7 +283,9 @@ local function CategorySizes(frame)
     local debuffSize = math.floor(height * (db.debuffSizePercent or 33) / 100 + 0.5)
     local bossDebuffSize = math.floor(debuffSize * (db.bossDebuffScale or 1.3) + 0.5)
     local defensiveSize = math.floor(height * (db.defensiveSizePercent or 55) / 100 + 0.5)
-    local ccSize = math.floor(height * (db.ccSizePercent or 70) / 100 + 0.5)
+    -- Always matches the member frame's own height, square, rather than a tunable percent - this
+    -- is meant to read as a single unmissable "locked down" indicator, not a scalable icon.
+    local ccSize = math.floor(height + 0.5)
     return math.max(buffSize, 1), math.max(debuffSize, 1), math.max(bossDebuffSize, 1), math.max(defensiveSize, 1),
         math.max(ccSize, 1)
 end
@@ -538,9 +540,30 @@ local function ShowContainer(container, unit)
     container:UpdateAllAuras()
 end
 
+-- Edit Mode swaps C_UnitAuras onto its own mock data provider for every frame's whole session
+-- (EditModeManagerFrame:EnterEditMode calls C_UnitAuras.SwitchAuraDataProvider; :ExitEditMode
+-- calls C_UnitAuras.ResetAuraDataProvider - confirmed by reading EditModeManager.lua directly),
+-- so our AddAuraGroup containers see that same mock data too, same as the client's own native
+-- buff/debuff display would. Splitting it into three independent HARMFUL-filtered groups
+-- (DebuffsBig, DebuffsNormal, CrowdControl) where the client's native display only has one is
+-- what turned that into a visibly duplicated/tripled debuff preview - confirmed live: the
+-- preview grid disappeared entirely with this module's "Enable" switched off and only our own
+-- containers' dump fields were non-nil, so it isn't the client's own preview. Simplest fix:
+-- don't render against mock data at all, same as the client already not real-time previewing
+-- buffs/debuffs natively here (its own optionTable keeps displayBuffs/displayDebuffs off).
+local function InEditMode()
+    local ok, active = pcall(EditModeManagerFrame.IsEditModeActive, EditModeManagerFrame)
+    return ok and active or false
+end
+
 local function RefreshAuras(frame)
     local state = frameState[frame]
     if not state then
+        return
+    end
+
+    if InEditMode() then
+        HideContainers(state, state.buffContainer, state.debuffContainer, state.defensiveContainer, state.ccContainer)
         return
     end
 
@@ -834,6 +857,20 @@ local function InstallSoloVisibilityHook()
     end)
 end
 
+-- Reacts to Edit Mode opening/closing immediately rather than waiting on the 1-second ticker, so
+-- the preview-data-driven duplicate debuff grid (see RefreshAuras' InEditMode check) doesn't
+-- linger on screen for up to a second after Edit Mode opens.
+local editModeHooked = false
+
+local function InstallEditModeHook()
+    if editModeHooked or not EventRegistry then
+        return
+    end
+    editModeHooked = true
+    EventRegistry:RegisterCallback("EditMode.Enter", TickAllFrames, M)
+    EventRegistry:RegisterCallback("EditMode.Exit", TickAllFrames, M)
+end
+
 -- Blizzard's secure compact frames absorb BUTTON4/5 clicks instead of forwarding them, so a
 -- mouseover macro/multibar bound to those buttons never fires while hovering one. Fixed by
 -- resolving the current keybind to a concrete click target and mirroring it onto the frame's own
@@ -989,6 +1026,44 @@ local function RefreshDebugState()
         local state = frameState[frame]
         local unit = frame.unit or (state and state.buffContainer and state.buffContainer.mUIUnit)
         table.insert(lines, (frame.GetName and frame:GetName() or "?") .. " unit=" .. tostring(unit))
+        -- Our OWN containers' state, read back directly - a live report of an Edit Mode preview
+        -- showing a 3x3 grid of debuff-looking icons suggested every HARMFUL-filtered group
+        -- (DebuffsBig max 2 + DebuffsNormal max 5 + CrowdControl max 2 = 9) might be getting
+        -- filled with Edit Mode's own preview data at once; this checks what each one actually
+        -- holds instead of guessing from the client's native fields below (which this same
+        -- report already shows empty for BigDefensiveBuff/DispelOverlay).
+        if state then
+            for _, entry in ipairs({
+                { "buffContainer", state.buffContainer },
+                { "debuffContainer", state.debuffContainer },
+                { "ccContainer", state.ccContainer },
+                { "defensiveContainer", state.defensiveContainer },
+            }) do
+                local label, container = entry[1], entry[2]
+                if container then
+                    local okShown, shown = pcall(container.IsShown, container)
+                    local okChildren, children = pcall(function() return { container:GetChildren() } end)
+                    -- Secret counted apart from false: collapsing the two would read as "nothing
+                    -- showing" when the real answer might just be unreadable here.
+                    local visibleChildren, secretChildren = 0, 0
+                    if okChildren then
+                        for _, child in ipairs(children) do
+                            local okV, isVisible = pcall(child.IsVisible, child)
+                            if okV and S.IsSecret(isVisible) then
+                                secretChildren = secretChildren + 1
+                            elseif okV and isVisible then
+                                visibleChildren = visibleChildren + 1
+                            end
+                        end
+                    end
+                    table.insert(lines, string.format(
+                        "  %s: mUIUnit=%s shown=%s childCount=%s visibleChildren=%d secretChildren=%d",
+                        label, tostring(container.mUIUnit),
+                        tostring(okShown and not S.IsSecret(shown) and shown or (okShown and "<secret>" or "error")),
+                        tostring(okChildren and #children or "error"), visibleChildren, secretChildren))
+                end
+            end
+        end
         -- The client's OWN aura icons on this frame. A live screenshot with /smuve raidlabels on
         -- showed each "duplicate" as one tagged icon of ours plus a smaller untagged one in the
         -- same corner, and /smuve dump's frame walk lists no such child - but it silently skips
@@ -1100,6 +1175,7 @@ function M:Init()
     InstallSetUnitHook()
     InstallStylingHooks()
     InstallSoloVisibilityHook()
+    InstallEditModeHook()
 
     S:On("UNIT_AURA", OnUnitAura)
     S:On("PLAYER_REGEN_DISABLED", OnCombatStateChanged)

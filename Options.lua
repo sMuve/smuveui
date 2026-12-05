@@ -947,8 +947,7 @@ CATEGORIES[17] = { key = "raidFrames", title = "Raid & Party Frames", build = fu
 
     Header(layout, "Crowd Control (right of the frame)")
     Checkbox(layout, "Enable", "Shows a stun, polymorph or other crowd control debuff on the member as its own icon right of the frame, separate from the ordinary debuff row, so it's never missed.", RF("ccEnabled"))
-    local getCCSize, setCCSize = RF("ccSizePercent")
-    Slider(layout, "Icon size", "Size of crowd control icons, as a percent of the member frame's height.", 10, 100, 1, getCCSize, setCCSize, "%")
+    Note(layout, "Icon size always matches the member frame's own height, square - not a percent setting like the categories above.")
     Slider(layout, "Maximum", "How many crowd control effects are shown at once.", 1, 4, 1, RF("ccMax"))
     Slider(layout, "X offset", "Moves the crowd control display left (negative) or right of the frame's edge.", -60, 60, 1, RF("ccOffsetX"))
     Slider(layout, "Y offset", "Moves the crowd control display down (negative) or up.", -60, 60, 1, RF("ccOffsetY"))

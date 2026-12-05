@@ -161,8 +161,9 @@ S.defaults = {
         defensiveOffsetX = 0,
         defensiveOffsetY = 0,
         defensiveShowImportant = false, -- also show the generic "important" filter as a fallback
-        ccEnabled = true,       -- crowd control icon(s), right of the member frame
-        ccSizePercent = 70,
+        ccEnabled = true,       -- crowd control icon(s), right of the member frame, always square
+                                 -- and sized to match the frame's own height (see RaidFrames.lua
+                                 -- CategorySizes)
         ccOffsetX = 4,
         ccOffsetY = 0,
         ccMax = 2,
@@ -205,6 +206,7 @@ local OBSOLETE = {
     actionbars = { "xpCustomSize", "xpWidth", "xpHeight" },  -- the XP bar is scaled now
     nameplates = { "nameAbove", "buffGap", "debuffMax", "buffMax", "importantSize", "ccSize", "typeBorders" }, -- always on now
     appearance = { "biggerHealthBar", "playerNameX", "playerNameY", "targetNameX", "targetNameY", "darkMode", "debuffTypeColors", "debuffTypeColorsPlayer" }, -- removed
+    raidFrames = { "ccSizePercent" }, -- crowd control icon size is automatic now, always matches the frame's height
 }
 
 local function RemoveObsolete(db)
