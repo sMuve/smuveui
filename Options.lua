@@ -513,6 +513,12 @@ CATEGORIES[4] = { key = "qol_quests", title = "Quests", indent = true, build = f
     Checkbox(layout, "Always show quest loot sparkle",
         "The glowing outline on quest items normally only shows with the right graphics option or interact key held. This keeps it on all the time.",
         Setting("qol", "questSparkle", "QuestSparkle"))
+    Checkbox(layout, "Group objective tracker quests by zone",
+        "Adds a zone header row above each group of tracked quests in the default objective tracker, instead of one flat list.",
+        Setting("qol", "groupQuestsByZone", "ObjectiveTrackerZones"))
+    if not S.modules.ObjectiveTrackerZones:IsSupported() then
+        Note(layout, "This client doesn't offer the tracker internals this needs, so it's inactive.")
+    end
 end }
 
 CATEGORIES[5] = { key = "qol_fishing", title = "Fishing", indent = true, build = function(layout)
@@ -1054,6 +1060,7 @@ local MODULE_NAMES = {
     AutoVendor = { "Auto vendor", "Auto sell junk and auto repair, both on opening a vendor." },
     DamageMeter = { "Damage meter", "A new damage meter window matches the first one's size." },
     ObjectiveTracker = { "Objective tracker", "Hides the objective tracker while a quest guide is loaded." },
+    ObjectiveTrackerZones = { "Objective tracker zones", "Groups the default objective tracker's quests under zone header rows." },
     Nameplates = { "Nameplates", "Enemy nameplate auras, name, size and test mode." },
     UnitAuras = { "Target & focus auras", "The target and focus frames' own buff and debuff rows." },
     BigDebuffs = { "Big debuffs", "A big crowd control / important buff icon over the player and target portraits." },

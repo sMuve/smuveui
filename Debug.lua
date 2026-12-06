@@ -1110,6 +1110,23 @@ function S:Dump()
         table.insert(debug.raidFrames, "module not loaded")
     end
 
+    -- Objective tracker zone grouping: whether the LayoutContents override installed, and the
+    -- last layout pass's outcome (see Modules\ObjectiveTrackerZones.lua).
+    debug.objectiveTrackerZones = {}
+    local otz = S.modules.ObjectiveTrackerZones
+    if otz then
+        local state = otz.debugState or {}
+        table.insert(debug.objectiveTrackerZones, "supported=" .. tostring(otz:IsSupported()))
+        table.insert(debug.objectiveTrackerZones, "patched=" .. tostring(state.patched))
+        table.insert(debug.objectiveTrackerZones, "groupQuestsByZone=" .. tostring(S.db.qol.groupQuestsByZone))
+        table.insert(debug.objectiveTrackerZones, "lastRun=" .. tostring(state.lastRun))
+        table.insert(debug.objectiveTrackerZones, "lastError=" .. tostring(state.lastError))
+        table.insert(debug.objectiveTrackerZones, "lastGroupCount=" .. tostring(state.lastGroupCount))
+        table.insert(debug.objectiveTrackerZones, "lastZones=" .. tostring(state.lastZones))
+    else
+        table.insert(debug.objectiveTrackerZones, "module not loaded")
+    end
+
     -- Easy fishing: cast/reel key state and the held-CVar session (see Modules\EasyFishing.lua).
     debug.easyFishing = {}
     local easyFishing = S.modules.EasyFishing

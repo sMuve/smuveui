@@ -35,6 +35,7 @@ Modules\AutoVendor.lua
 Modules\AutoOpenClams.lua
 Modules\DamageMeter.lua
 Modules\ObjectiveTracker.lua
+Modules\ObjectiveTrackerZones.lua
 Modules\QuestSparkle.lua
 Modules\Nameplates.lua
 Modules\UnitAuras.lua
