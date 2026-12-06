@@ -2,6 +2,11 @@
 
 All notable changes to this addon are documented here.
 
+## 0.14.0 - 2026-12-06
+- New: a crowd control indicator right of each member's raid-style party frame, so a stun, polymorph or other crowd control effect on them is never missed (shows in groups of 5 or fewer). Toggle it and tweak its size/position/max count in Options > Raid & Party Frames.
+- Fixed a duplicated debuff preview showing on raid-style party frames while Edit Mode is open.
+- New: the default objective tracker can now group tracked quests under a zone header row instead of one flat list. Turn it on in Options > QoL > Quests.
+
 ## 0.13.2 - 2026-12-02
 - Fixed the "What's New" and Options windows' close button doing nothing while in combat.
 
