@@ -556,6 +556,17 @@ local function InEditMode()
     return ok and active or false
 end
 
+-- Crowd control is only genuinely actionable to track at a glance in a small group - a 20-40 man
+-- raid already has its own dedicated CC/interrupt callouts, and a 5-icon-wide row per member would
+-- just be noise there. GetNumGroupMembers() includes the player, so this still allows a full 5-man
+-- party; 0 (solo, e.g. previewing in Edit Mode) is left unrestricted rather than hidden.
+local MAX_CC_GROUP_SIZE = 5
+
+local function GroupTooLargeForCC()
+    local n = GetNumGroupMembers()
+    return n > 0 and n > MAX_CC_GROUP_SIZE
+end
+
 local function RefreshAuras(frame)
     local state = frameState[frame]
     if not state then
@@ -596,7 +607,7 @@ local function RefreshAuras(frame)
 
     ShowContainer(state.buffContainer, unit)
     ShowContainer(state.debuffContainer, unit)
-    if DB().ccEnabled then
+    if DB().ccEnabled and not GroupTooLargeForCC() then
         ShowContainer(state.ccContainer, unit)
     else
         HideContainers(state, state.ccContainer)
