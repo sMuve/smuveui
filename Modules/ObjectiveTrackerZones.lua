@@ -4,13 +4,48 @@ local M = S:NewModule("ObjectiveTrackerZones")
 -- Groups the default objective tracker's quests under zone header rows, instead of one flat list.
 -- Blizzard's own tracker has no such option for regular quests (confirmed by reading
 -- Blizzard_QuestObjectiveTracker.lua directly - only the World Quest module sorts "in area" vs
--- not, with a single flat header, no per-zone sub-headers anywhere). Achieved without replacing
--- the tracker: LayoutContents is overridden directly (not a secure hook - the call order itself
--- has to change), but every per-quest render still goes through Blizzard's own
--- UpdateSingle/DoQuestObjectives, and the zone header rows reuse Blizzard's own generic
--- ObjectiveTrackerBlockTemplate (just a HeaderText + a button, disabled here) through the
--- module's own GetBlock/LayoutBlock pooling - so the frame, scrolling, collapsing and block
--- pooling are all still Blizzard's, not a custom container of ours.
+-- not, with a single flat header, no per-zone sub-headers anywhere). Every per-quest render still
+-- goes through Blizzard's own UpdateSingle/DoQuestObjectives, and the zone header rows reuse
+-- Blizzard's own generic ObjectiveTrackerBlockTemplate (just a HeaderText + a button, disabled
+-- here) through the module's own GetBlock/LayoutBlock pooling - so the frame, scrolling,
+-- collapsing and block pooling are all still Blizzard's, not a custom container of ours.
+--
+-- NOT a LayoutContents override (an earlier version of this module was exactly that, released in
+-- 0.14.0): replacing the live method reference taints it permanently, since every future caller
+-- of QuestObjectiveTracker.LayoutContents - including Blizzard's own tracker-wide Update() sweep
+-- and Edit Mode's anchor-changed dispatch, neither of which has anything to do with quests -
+-- now runs addon code first. Confirmed live via reported Lua taint warnings
+-- ("GetAuraDataByIndex(): Auras cannot be accessed when secret while tainted by 'SmuveUI'") firing
+-- from ShouldShowMawBuffs and from ExitEditMode/InvokeOnAnyEditModeSystemAnchorChanged - neither
+-- of which this module calls directly, but both share a call stack with QuestObjectiveTracker's
+-- own update/anchor handling, so they inherited the taint riding along with it.
+--
+-- hooksecurefunc avoids this: Blizzard's own LayoutContents runs first, untouched and untainted,
+-- and only after it returns does our hook run, which is the documented reason hooksecurefunc
+-- exists instead of everyone hand-rolling "capture original, replace with a wrapper that calls
+-- both" themselves (that pattern has the exact same taint problem as the override this replaced).
+-- Every other hooksecurefunc in this addon (Nameplates.lua, RaidFrames.lua, DarkMode.lua, ...)
+-- reflows/restyles Blizzard's own frames this same way with no taint reports; this was the one
+-- spot using a direct override instead, and the one spot with a taint report.
+--
+-- The tradeoff: Blizzard's real LayoutContents lays every quest out in FLAT order first (no zone
+-- headers), accumulating its own block chain/height bookkeeping for that flat pass. The hook below
+-- resets that bookkeeping back to its pre-layout baseline and replays the exact same
+-- GetBlock/LayoutBlock/UpdateSingle calls Blizzard's own flat pass already used - keyed by
+-- questID, so it reuses the SAME blocks rather than creating new ones - now in zone-grouped order
+-- with header rows interleaved. AddAutoQuestObjectives/WatchMoney are deliberately NOT called
+-- again here (Blizzard's own pass just called them once already; calling them a second time per
+-- layout isn't known to be idempotent and isn't worth the risk).
+--
+-- Known limitation (untested live as of this rewrite): if the grouped pass - header rows cost a
+-- little extra height the flat pass's own fit check never accounted for - runs out of room
+-- partway through, UpdateSingle/InsertZoneHeader returns false and this bails out, same as
+-- before, but unlike the old override it has no clean "just call Blizzard's original layout
+-- instead" fallback once the chain's been reset, since Blizzard's real pass already ran earlier
+-- in this same cycle and won't run again until the next MarkDirty. Expected to be rare (same
+-- total quest content, just reordered, plus a handful of header rows), and the tracker self-heals
+-- on the next layout pass regardless; watch Debug.lua's objectiveTrackerZones dump
+-- (lastRun/lastError) if a half-laid-out tracker is ever actually reported.
 --
 -- Patched on the live QuestObjectiveTracker INSTANCE, not the QuestObjectiveTrackerMixin table -
 -- confirmed live (via /smuve dump) that patching the mixin table alone installs cleanly but is
@@ -97,76 +132,76 @@ local function InsertZoneHeader(trackerModule, zoneName)
 end
 
 -- ============================================================================
--- LayoutContents override
+-- Post-layout reflow (hooksecurefunc, not an override - see header comment)
 -- ============================================================================
 
-local originalLayoutContents -- captured by InstallLayoutOverride, once QuestObjectiveTracker exists
-
-local function LayoutGrouped(trackerModule)
+local function ReflowGrouped(self)
     local _, instanceType = IsInInstance()
     if instanceType == "arena" then
         return
     end
 
-    trackerModule:AddAutoQuestObjectives()
-    if trackerModule:HasSkippedBlocks() then
+    -- Reflects whatever Blizzard's own flat pass, which already ran once this cycle just before
+    -- this hook fired, determined - not re-checked here, since we don't call
+    -- AddAutoQuestObjectives again ourselves.
+    if self:HasSkippedBlocks() then
         return
     end
 
-    trackerModule:WatchMoney(false)
-
-    local infos = trackerModule:BuildQuestWatchInfos()
+    local infos = self:BuildQuestWatchInfos()
     local order, groups = GroupByZone(infos)
     M.debugState.lastGroupCount = #order
     M.debugState.lastZones = table.concat(order, " | ")
 
+    -- Reset the flat pass's own chain/height bookkeeping back to its pre-layout baseline (the
+    -- same values BeginLayout itself would have started from) before replaying in grouped order,
+    -- so this second pass replaces rather than stacks onto the first one's numbers.
+    self.contentsHeight = self.headerHeight or 0
+    self.firstBlock = nil
+    self.lastBlock = nil
+
     for _, zoneName in ipairs(order) do
-        if not InsertZoneHeader(trackerModule, zoneName) then
+        if not InsertZoneHeader(self, zoneName) then
             return
         end
         for _, quest in ipairs(groups[zoneName]) do
-            if not trackerModule:UpdateSingle(quest) then
+            if not self:UpdateSingle(quest) then
                 return
             end
         end
     end
 end
 
-local patched = false
+local hooked = false
 local reportedError = false
 
 -- Consumed by Debug.lua's /smuve dump - most players don't have Lua error popups enabled, so a
 -- pcall'd failure in here would otherwise vanish with no visible sign it ever happened.
 M.debugState = { patched = false, lastRun = nil, lastError = nil, lastGroupCount = nil }
 
-local function InstallLayoutOverride()
-    if patched or not Supported() then
+local function InstallLayoutHook()
+    if hooked or not Supported() then
         return
     end
-    patched = true
+    hooked = true
     M.debugState.patched = true
-    originalLayoutContents = QuestObjectiveTracker.LayoutContents
-    QuestObjectiveTracker.LayoutContents = function(self)
-        if ShouldGroup() then
-            -- Falls through to Blizzard's own unmodified layout on any error, rather than risking
-            -- a stuck/empty tracker from a half-finished custom layout. Reported once (not every
-            -- layout pass, which can run several times a second) so a real break surfaces instead
-            -- of silently reverting to the plain list forever.
-            local ok, err = pcall(LayoutGrouped, self)
-            M.debugState.lastRun = ok and "ok" or ("error: " .. tostring(err))
-            if ok then
-                return
-            end
+    hooksecurefunc(QuestObjectiveTracker, "LayoutContents", function(self)
+        if not ShouldGroup() then
+            M.debugState.lastRun = "grouping off (ShouldGroup() false)"
+            return
+        end
+        -- Reported once (not every layout pass, which can run several times a second) so a real
+        -- break surfaces instead of silently repeating forever.
+        local ok, err = pcall(ReflowGrouped, self)
+        M.debugState.lastRun = ok and "ok" or ("error: " .. tostring(err))
+        if not ok then
             M.debugState.lastError = tostring(err)
             if not reportedError then
                 reportedError = true
                 geterrorhandler()(tostring(err))
             end
-        else
-            M.debugState.lastRun = "grouping off (ShouldGroup() false)"
         end
-        return originalLayoutContents(self)
-    end
+    end)
 end
 
 -- ============================================================================
@@ -174,15 +209,15 @@ end
 -- ============================================================================
 
 function M:Init()
-    InstallLayoutOverride()
-    if not patched then
+    InstallLayoutHook()
+    if not hooked then
         -- S:On hands every handler (event, ...) - the addon name isn't filtered on here, same as
         -- Modules\ObjectiveTracker.lua's own ADDON_LOADED handler does it: just re-check and
         -- install the moment it becomes possible, which is cheap enough to do on every fire.
         S:On("ADDON_LOADED", function()
-            if not patched then
-                InstallLayoutOverride()
-                if patched then
+            if not hooked then
+                InstallLayoutHook()
+                if hooked then
                     M:Refresh()
                 end
             end
