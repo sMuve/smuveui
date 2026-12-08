@@ -19,6 +19,7 @@ Modules\Tooltip.lua
 Modules\Auras.lua
 Modules\UnitFrames.lua
 Modules\StatusBars.lua
+Modules\RestedXPBarLabel.lua
 Modules\BarVisibility.lua
 Modules\LossOfControl.lua
 Modules\Chat.lua

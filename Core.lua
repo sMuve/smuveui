@@ -73,6 +73,7 @@ S.defaults = {
         rangeIndicator = true,
         visibility = {},        -- bar key -> "show" | "mouseover" | "hide" (missing = "show")
         xpScale = 1,
+        showRestedXPPercent = true, -- adds "Rested +XX%" to the XP bar's own mouseover text
     },
     tooltip = {
         dark = true,

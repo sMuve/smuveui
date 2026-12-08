@@ -652,6 +652,9 @@ CATEGORIES[10] = { key = "actionbars", title = "Action Bars", build = function(l
     Header(layout, "Experience & Reputation Bar")
     Slider(layout, "Scale", "Scale of the experience and reputation bars above the action bars (1 = normal size).",
         0.5, 2, 0.05, Setting("actionbars", "xpScale", "StatusBars"))
+    Checkbox(layout, "Rested XP in bar text",
+        "Adds \"Rested +XX%\" to the experience bar's own mouseover text, at its right edge.",
+        Setting("actionbars", "showRestedXPPercent", "RestedXPBarLabel"))
 
     Header(layout, "Visibility")
     Note(layout, "Hidden bars are invisible and click-through, but their key bindings still work. All bars show while you drag a spell or are in Edit Mode.")
