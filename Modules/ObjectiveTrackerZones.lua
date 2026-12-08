@@ -5,10 +5,10 @@ local M = S:NewModule("ObjectiveTrackerZones")
 -- Blizzard's own tracker has no such option for regular quests (confirmed by reading
 -- Blizzard_QuestObjectiveTracker.lua directly - only the World Quest module sorts "in area" vs
 -- not, with a single flat header, no per-zone sub-headers anywhere). Every per-quest render still
--- goes through Blizzard's own UpdateSingle/DoQuestObjectives, and the zone header rows reuse
--- Blizzard's own generic ObjectiveTrackerBlockTemplate (just a HeaderText + a button, disabled
--- here) through the module's own GetBlock/LayoutBlock pooling - so the frame, scrolling,
--- collapsing and block pooling are all still Blizzard's, not a custom container of ours.
+-- goes through Blizzard's own UpdateSingle/DoQuestObjectives and uses Blizzard's own quest blocks
+-- unmodified; this module only moves things around AFTER Blizzard's own layout pass has already
+-- positioned them, and draws its own zone-header rows entirely outside Blizzard's block system
+-- (see "Zone header rows" below for why).
 --
 -- NOT a LayoutContents override (an earlier version of this module was exactly that, released in
 -- 0.14.0): replacing the live method reference taints it permanently, since every future caller
@@ -20,32 +20,58 @@ local M = S:NewModule("ObjectiveTrackerZones")
 -- of which this module calls directly, but both share a call stack with QuestObjectiveTracker's
 -- own update/anchor handling, so they inherited the taint riding along with it.
 --
--- hooksecurefunc avoids this: Blizzard's own LayoutContents runs first, untouched and untainted,
--- and only after it returns does our hook run, which is the documented reason hooksecurefunc
--- exists instead of everyone hand-rolling "capture original, replace with a wrapper that calls
--- both" themselves (that pattern has the exact same taint problem as the override this replaced).
--- Every other hooksecurefunc in this addon (Nameplates.lua, RaidFrames.lua, DarkMode.lua, ...)
--- reflows/restyles Blizzard's own frames this same way with no taint reports; this was the one
--- spot using a direct override instead, and the one spot with a taint report.
+-- hooksecurefunc avoids that: Blizzard's own LayoutContents runs first, untouched and untainted,
+-- and only after it returns does our hook run.
 --
--- The tradeoff: Blizzard's real LayoutContents lays every quest out in FLAT order first (no zone
--- headers), accumulating its own block chain/height bookkeeping for that flat pass. The hook below
--- resets that bookkeeping back to its pre-layout baseline and replays the exact same
--- GetBlock/LayoutBlock/UpdateSingle calls Blizzard's own flat pass already used - keyed by
--- questID, so it reuses the SAME blocks rather than creating new ones - now in zone-grouped order
--- with header rows interleaved. AddAutoQuestObjectives/WatchMoney are deliberately NOT called
--- again here (Blizzard's own pass just called them once already; calling them a second time per
--- layout isn't known to be idempotent and isn't worth the risk).
+-- hooksecurefunc alone wasn't the full fix either: the hook still calls SetPoint directly on
+-- Blizzard's own quest-block frames (see ReflowGrouped below), and LayoutContents can run
+-- synchronously inside Edit Mode's own InvokeOnAnyEditModeSystemAnchorChanged dispatch - a
+-- secureexecuterange + pcall loop over every registered Edit Mode system, confirmed by reading
+-- EditModeManager.lua directly. Taint from that SetPoint call bled into whichever sibling
+-- system's anchor-changed callback secureexecuterange ran next in the same loop, reproduced live
+-- as the exact same GetAuraDataByIndex() warning as the direct-override bug above, even with the
+-- hooksecurefunc fix for THAT issue already in place. Fixed by deferring the actual reflow one
+-- frame via C_Timer.After(0, ...), so it always runs after that dispatch has fully returned
+-- instead of inside it.
 --
--- Known limitation (untested live as of this rewrite): if the grouped pass - header rows cost a
--- little extra height the flat pass's own fit check never accounted for - runs out of room
--- partway through, UpdateSingle/InsertZoneHeader returns false and this bails out, same as
--- before, but unlike the old override it has no clean "just call Blizzard's original layout
--- instead" fallback once the chain's been reset, since Blizzard's real pass already ran earlier
--- in this same cycle and won't run again until the next MarkDirty. Expected to be rare (same
--- total quest content, just reordered, plus a handful of header rows), and the tracker self-heals
--- on the next layout pass regardless; watch Debug.lua's objectiveTrackerZones dump
--- (lastRun/lastError) if a half-laid-out tracker is ever actually reported.
+-- NOT a second GetBlock/LayoutBlock replay either (the first rewrite that fixed the taint warning
+-- did this, and broke live with a DIFFERENT bug - a genuine in-game Lua error, not just a silent
+-- taint report): QuestObjectiveTracker:BeginLayout() calls self:UpdateCachedOrderList() - BEFORE
+-- it clears self.firstBlock - which walks self.firstBlock -> block.nextBlock to build Blizzard's
+-- own cross-cycle block cache/index. Replaying quests through GetBlock/LayoutBlock a second time
+-- per cycle, in zone-grouped order, re-links every block's .nextBlock pointer to match OUR order
+-- and threads foreign zone-header blocks into that same chain - so the NEXT cycle's
+-- UpdateCachedOrderList walks a chain that no longer matches what Blizzard's own flat pass
+-- produced, desyncing its cache indexing across cycles. Confirmed live: this surfaced as an
+-- "Action[SetPoint] failed because[Cannot anchor to a region dependent on it]" error from
+-- Blizzard's own AnchorBlock/GetBlock, on a LATER cycle, with no SmuveUI frames anywhere in the
+-- stack - two pooled block frames ended up with stale, contradictory anchor relationships left
+-- over from a previous cycle's different ordering.
+--
+-- The fix: never call GetBlock/LayoutBlock/UpdateSingle a second time for quest content, and
+-- never touch self.firstBlock/self.lastBlock/self.usedBlocks at all. Instead, read the chain
+-- Blizzard's own flat pass already built this cycle (self.firstBlock -> block.nextBlock, each
+-- block's own .id is the questID it was fetched with) WITHOUT resetting it, group those SAME
+-- block objects by zone, and simply override each block's own "TOP" anchor point to restack them
+-- in grouped order - SetPoint with a point name Blizzard's AnchorBlock already used (it sets
+-- TOP+LEFT+RIGHT) replaces only that one point, leaving the LEFT/RIGHT/width setup AnchorBlock
+-- already worked out per block type untouched. Blizzard's own nextBlock chain and block cache are
+-- never written to, so the next cycle's BeginLayout/UpdateCachedOrderList sees exactly what its
+-- own flat pass produced, same as if this addon didn't exist.
+--
+-- Zone header rows are therefore NOT Blizzard blocks at all (no more GetBlock/LayoutBlock calls
+-- for them either, for the same reason) - they're plain addon-owned Frames, pooled and positioned
+-- by this module alone, parented to QuestObjectiveTracker.ContentsFrame alongside the real quest
+-- blocks but never registered with Blizzard's usedBlocks/firstBlock/cache system.
+--
+-- Known limitation: self.firstBlock still points at whichever block Blizzard's OWN flat pass
+-- treated as first, not at this module's own first VISUAL element (which might now be one of our
+-- header frames sitting above it) - deliberately left alone rather than assigned a foreign frame
+-- type Blizzard's own block-specific code might not expect. Only known consequence: some other
+-- Blizzard code that re-anchors self.firstBlock directly (slide/collapse animations) could
+-- momentarily snap that one block back toward the top of the flat chain instead of its grouped
+-- position, until the next layout pass restacks it. Not expected to be common; watch Debug.lua's
+-- objectiveTrackerZones dump (lastRun/lastError) if ever reported.
 --
 -- Patched on the live QuestObjectiveTracker INSTANCE, not the QuestObjectiveTrackerMixin table -
 -- confirmed live (via /smuve dump) that patching the mixin table alone installs cleanly but is
@@ -86,94 +112,134 @@ local function ZoneForQuest(questID)
     return (info and info.title) or UNGROUPED_LABEL
 end
 
--- Preserves Blizzard's own quest order (from BuildQuestWatchInfos, already priority-sorted -
--- super-tracked/current-zone quests first) and just clusters same-zone quests together, in the
--- order each zone's first (so highest-priority) quest was encountered. Same technique as
--- EllesmereUI's quest tracker uses for its own zone grouping.
-local function GroupByZone(infos)
+-- Walks the chain Blizzard's own flat LayoutContents already built this cycle, WITHOUT resetting
+-- or replaying it (see module header comment for why that matters). Each block's own .id is the
+-- questID it was fetched with (QuestObjectiveTracker:GetBlock(questID, ...)).
+local function CollectFlatBlocks(self)
+    local blocks = {}
+    local block = self.firstBlock
+    while block do
+        table.insert(blocks, block)
+        block = block.nextBlock
+    end
+    return blocks
+end
+
+-- Preserves Blizzard's own quest order (already priority-sorted - super-tracked/current-zone
+-- quests first) and just clusters same-zone quests together, in the order each zone's first
+-- (highest-priority) quest was encountered. Same technique as EllesmereUI's quest tracker uses
+-- for its own zone grouping.
+local function GroupByZone(blocks)
     local order, groups = {}, {}
-    for _, info in ipairs(infos) do
-        local questID = info.quest:GetID()
-        local zone = ZoneForQuest(questID)
+    for _, block in ipairs(blocks) do
+        local zone = ZoneForQuest(block.id)
         if not groups[zone] then
             groups[zone] = {}
             table.insert(order, zone)
         end
-        table.insert(groups[zone], info.quest)
+        table.insert(groups[zone], block)
     end
     return order, groups
 end
 
 -- ============================================================================
--- Zone header row
+-- Zone header rows - plain addon-owned frames, deliberately never registered with
+-- QuestObjectiveTracker's own block pool/cache (see module header comment for why).
 -- ============================================================================
 
-local HEADER_TEMPLATE = "ObjectiveTrackerBlockTemplate" -- Blizzard's own plain header block: a
-                                                          -- HeaderText FontString and a button,
-                                                          -- nothing quest-specific
--- The template's HeaderText inherits "ObjectiveTrackerLineFont" (12pt) by default - the same font
--- quest titles already use - which is why an unstyled zone header barely reads as a header at all.
--- Blizzard ships a second, 14pt font ("ObjectiveTrackerHeaderFont") for exactly this purpose; white
--- also keeps it visually distinct from the gold quest-title text underneath it.
-local HEADER_FONT = "ObjectiveTrackerHeaderFont"
+local HEADER_FONT = "ObjectiveTrackerHeaderFont" -- Blizzard's 14pt header font, distinct from the
+                                                  -- 12pt font quest titles use underneath it.
 local HEADER_COLOR = NORMAL_FONT_COLOR
-local HEADER_EXTRA_HEIGHT = 4 -- a little breathing room below the header before its quests start
+local HEADER_EXTRA_HEIGHT = 4 -- a little breathing room below each header before its quests start
 
-local function InsertZoneHeader(trackerModule, zoneName)
-    local block = trackerModule:GetBlock("SmuveZoneHeader:" .. zoneName, HEADER_TEMPLATE)
-    block.HeaderText:SetFontObject(HEADER_FONT)
-    block:SetHeader(zoneName)
-    block.HeaderText:SetTextColor(HEADER_COLOR.r, HEADER_COLOR.g, HEADER_COLOR.b)
-    block.height = block.height + HEADER_EXTRA_HEIGHT
-    if block.HeaderButton then
-        block.HeaderButton:EnableMouse(false) -- a zone name isn't a quest; nothing to click here
+local headerPool = {}
+
+local function AcquireHeaderFrame(parent, index)
+    local frame = headerPool[index]
+    if not frame then
+        frame = CreateFrame("Frame", nil, parent)
+        frame.HeaderText = frame:CreateFontString(nil, "ARTWORK")
+        frame.HeaderText:SetFontObject(HEADER_FONT)
+        frame.HeaderText:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 0, 0)
+        frame.HeaderText:SetJustifyH("LEFT")
+        headerPool[index] = frame
     end
-    return trackerModule:LayoutBlock(block)
+    frame.HeaderText:SetTextColor(HEADER_COLOR.r, HEADER_COLOR.g, HEADER_COLOR.b)
+    return frame
+end
+
+local function ReleaseHeadersFrom(index)
+    for i = index, #headerPool do
+        headerPool[i]:Hide()
+    end
 end
 
 -- ============================================================================
--- Post-layout reflow (hooksecurefunc, not an override - see header comment)
+-- Post-layout reflow (hooksecurefunc, not an override, and not a second GetBlock/LayoutBlock
+-- pass - see module header comment)
 -- ============================================================================
 
 local function ReflowGrouped(self)
     local _, instanceType = IsInInstance()
     if instanceType == "arena" then
+        ReleaseHeadersFrom(1)
         return
     end
 
     -- Reflects whatever Blizzard's own flat pass, which already ran once this cycle just before
-    -- this hook fired, determined - not re-checked here, since we don't call
-    -- AddAutoQuestObjectives again ourselves.
+    -- this hook fired, determined.
     if self:HasSkippedBlocks() then
         return
     end
 
-    local infos = self:BuildQuestWatchInfos()
-    local order, groups = GroupByZone(infos)
+    local blocks = CollectFlatBlocks(self)
+    if #blocks == 0 then
+        ReleaseHeadersFrom(1)
+        return
+    end
+
+    local order, groups = GroupByZone(blocks)
     M.debugState.lastGroupCount = #order
     M.debugState.lastZones = table.concat(order, " | ")
 
-    -- Reset the flat pass's own chain/height bookkeeping back to its pre-layout baseline (the
-    -- same values BeginLayout itself would have started from) before replaying in grouped order,
-    -- so this second pass replaces rather than stacks onto the first one's numbers.
-    self.contentsHeight = self.headerHeight or 0
-    self.firstBlock = nil
-    self.lastBlock = nil
+    local blockGap = self.fromBlockOffsetY or -10
+    local headerGap = self.fromHeaderOffsetY or -10
+    local offsetX = self.blockOffsetX or 0
+    local rightSpacing = self.rightEdgeFrameSpacing or 0
+
+    local previousFrame, previousPoint, gap = self.ContentsFrame, "TOP", 0
+    local totalHeight = self.headerHeight or 0
+    local headerIndex = 0
 
     for _, zoneName in ipairs(order) do
-        if not InsertZoneHeader(self, zoneName) then
-            return
-        end
-        for _, quest in ipairs(groups[zoneName]) do
-            if not self:UpdateSingle(quest) then
-                return
-            end
+        headerIndex = headerIndex + 1
+        local header = AcquireHeaderFrame(self.ContentsFrame, headerIndex)
+        header.HeaderText:SetText(zoneName)
+        header:ClearAllPoints()
+        header:SetHeight(header.HeaderText:GetStringHeight() + HEADER_EXTRA_HEIGHT)
+        header:SetPoint("LEFT", self.ContentsFrame, "LEFT", offsetX, 0)
+        header:SetPoint("RIGHT", self.ContentsFrame, "RIGHT", -rightSpacing, 0)
+        header:SetPoint("TOP", previousFrame, previousPoint, 0, gap)
+        header:Show()
+        totalHeight = totalHeight + header:GetHeight() - gap
+        previousFrame, previousPoint, gap = header, "BOTTOM", headerGap
+
+        for _, block in ipairs(groups[zoneName]) do
+            -- Only the TOP point is overridden - LEFT/RIGHT/width stay exactly as Blizzard's own
+            -- AnchorBlock already set them for this block's specific type.
+            block:SetPoint("TOP", previousFrame, previousPoint, 0, gap)
+            totalHeight = totalHeight + (block.height or 0) - gap
+            previousFrame, previousPoint, gap = block, "BOTTOM", blockGap
         end
     end
+
+    ReleaseHeadersFrom(headerIndex + 1)
+    self.contentsHeight = totalHeight
 end
 
 local hooked = false
 local reportedError = false
+local pendingReflow = false
 
 -- Consumed by Debug.lua's /smuve dump - most players don't have Lua error popups enabled, so a
 -- pcall'd failure in here would otherwise vanish with no visible sign it ever happened.
@@ -188,19 +254,30 @@ local function InstallLayoutHook()
     hooksecurefunc(QuestObjectiveTracker, "LayoutContents", function(self)
         if not ShouldGroup() then
             M.debugState.lastRun = "grouping off (ShouldGroup() false)"
+            ReleaseHeadersFrom(1)
             return
         end
-        -- Reported once (not every layout pass, which can run several times a second) so a real
-        -- break surfaces instead of silently repeating forever.
-        local ok, err = pcall(ReflowGrouped, self)
-        M.debugState.lastRun = ok and "ok" or ("error: " .. tostring(err))
-        if not ok then
-            M.debugState.lastError = tostring(err)
-            if not reportedError then
-                reportedError = true
-                geterrorhandler()(tostring(err))
-            end
+        if pendingReflow then
+            -- Already scheduled for this frame - coalesce, since LayoutContents can run several
+            -- times before the deferred call below fires (see module header comment for why it's
+            -- deferred at all).
+            return
         end
+        pendingReflow = true
+        C_Timer.After(0, function()
+            pendingReflow = false
+            -- Reported once (not every layout pass, which can run several times a second) so a
+            -- real break surfaces instead of silently repeating forever.
+            local ok, err = pcall(ReflowGrouped, self)
+            M.debugState.lastRun = ok and "ok" or ("error: " .. tostring(err))
+            if not ok then
+                M.debugState.lastError = tostring(err)
+                if not reportedError then
+                    reportedError = true
+                    geterrorhandler()(tostring(err))
+                end
+            end
+        end)
     end)
 end
 
