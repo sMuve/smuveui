@@ -73,7 +73,7 @@ end
 
 local function CreateLabel(bar)
     local label = bar.OverlayFrame:CreateFontString(nil, "ARTWORK", "TextStatusBarText")
-    label:SetPoint("RIGHT", bar.OverlayFrame, "RIGHT", -16, 0)
+    label:SetPoint("LEFT", bar.OverlayFrame, "LEFT", 16, 0)
     label:Hide()
     bar.smuveRestedLabel = label
 end
