@@ -7,6 +7,10 @@ local M = S:NewModule("ReleaseNotes")
 -- specs/012-release-notes-popup/research.md §1. Newest first, matching CHANGELOG.md's own layout -
 -- never reorder independently of a new release (research.md §3 relies on this order).
 local ENTRIES = {
+    { version = "0.14.1", notes = {
+        "New: the experience bar's mouseover text can now also show your rested XP percentage, at its left edge. Toggle it in Options > Action Bars.",
+        "Fixed Lua warnings and a rare crash that could occur when the objective tracker's zone-grouping option was turned on.",
+    } },
     { version = "0.14.0", notes = {
         "New: a crowd control indicator right of each member's raid-style party frame, so a stun, polymorph or other crowd control effect on them is never missed (shows in groups of 5 or fewer). Toggle it and tweak its size/position/max count in Options > Raid & Party Frames.",
         "Fixed a duplicated debuff preview showing on raid-style party frames while Edit Mode is open.",

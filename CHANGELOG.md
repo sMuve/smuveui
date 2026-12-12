@@ -2,6 +2,10 @@
 
 All notable changes to this addon are documented here.
 
+## 0.14.1 - 2026-12-12
+- New: the experience bar's mouseover text can now also show your rested XP percentage, at its left edge. Toggle it in Options > Action Bars.
+- Fixed Lua warnings and a rare crash that could occur when the objective tracker's zone-grouping option was turned on.
+
 ## 0.14.0 - 2026-12-06
 - New: a crowd control indicator right of each member's raid-style party frame, so a stun, polymorph or other crowd control effect on them is never missed (shows in groups of 5 or fewer). Toggle it and tweak its size/position/max count in Options > Raid & Party Frames.
 - Fixed a duplicated debuff preview showing on raid-style party frames while Edit Mode is open.
